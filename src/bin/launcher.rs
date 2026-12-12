@@ -19,6 +19,11 @@ use ui::{Ui, DIM, YELLOW};
 /// Publications GitHub, remplies par tools/publish.py.
 const SOURCE: &str = "https://github.com/tthuna/minibeam/releases";
 const EXE: &str = "MiniBeam.exe";
+/// À augmenter à chaque changement du lanceur : les anciens se remplacent d'eux-mêmes.
+const LAUNCHER: u32 = 1;
+const LAUNCHER_EXE: &str = "MiniBeam-Launcher.exe";
+/// Passé au lanceur fraîchement remplacé, pour ne jamais tourner en boucle.
+const UPDATED: &str = "--updated";
 const VISIBLE: usize = 5;
 
 type Id = [u32; 3];
@@ -32,8 +37,9 @@ struct Version {
 }
 
 enum Event {
-    List(Result<Vec<Version>, String>),
+    List(Result<String, String>),
     Installed(Id, Result<(), String>),
+    Replaced(Result<(), String>),
 }
 
 fn label(id: Id) -> String {
@@ -56,6 +62,12 @@ fn parse_list(text: &str) -> Vec<Version> {
     let mut list: Vec<_> = text.lines().filter_map(line).collect();
     list.sort_by(|a, b| b.id.cmp(&a.id));
     list
+}
+
+/// Numéro et taille du dernier lanceur : ligne « launcher 2 1339392 ... ».
+fn parse_launcher(text: &str) -> Option<(u32, u64)> {
+    let mut w = text.lines().find_map(|l| l.strip_prefix("launcher "))?.split_whitespace();
+    Some((w.next()?.parse().ok()?, w.next()?.parse().ok()?))
 }
 
 fn source() -> String {
@@ -97,22 +109,44 @@ fn part(dir: &Path, id: Id) -> PathBuf {
     dir.join(label(id)).join(format!("{}.part", std::process::id()))
 }
 
+fn fetch(url: &str, to: &Path, size: u64) -> Result<(), String> {
+    curl(url, &["--output".as_ref(), to.as_os_str()])?;
+    let got = fs::metadata(to).map_err(disk)?.len();
+    if got != size {
+        return Err(format!("Fichier incomplet : {got} octets sur {size}"));
+    }
+    Ok(())
+}
+
+fn disk(e: std::io::Error) -> String {
+    format!("Écriture impossible : {e}")
+}
+
+/// Remplace l'exe en cours : Windows interdit de l'écraser, mais pas de le renommer.
+fn replace(source: &str, me: &Path, size: u64) -> Result<(), String> {
+    let (new, old) = (me.with_extension("new"), me.with_extension("old"));
+    let done = fetch(&format!("{source}/latest/download/{LAUNCHER_EXE}"), &new, size).and_then(|_| {
+        fs::rename(me, &old).map_err(disk)?;
+        fs::rename(&new, me).map_err(|e| {
+            let _ = fs::rename(&old, me);
+            disk(e)
+        })
+    });
+    if done.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    done
+}
+
 fn install(source: &str, dir: &Path, id: Id, size: u64) -> Result<(), String> {
     let (home, part) = (dir.join(label(id)), part(dir, id));
-    let disk = |e: std::io::Error| format!("Écriture impossible : {e}");
     fs::create_dir_all(&home).map_err(disk)?;
     // Restes d'un téléchargement interrompu ; un fichier en cours d'écriture refuse la suppression.
     for old in fs::read_dir(&home).map_err(disk)?.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "part")) {
         let _ = fs::remove_file(old.path());
     }
     let url = format!("{source}/download/v{}/{EXE}", label(id));
-    let done = curl(&url, &["--output".as_ref(), part.as_os_str()]).and_then(|_| {
-        let got = fs::metadata(&part).map_err(disk)?.len();
-        if got != size {
-            return Err(format!("Fichier incomplet : {got} octets sur {size}"));
-        }
-        fs::rename(&part, home.join(EXE)).map_err(disk)
-    });
+    let done = fetch(&url, &part, size).and_then(|_| fs::rename(&part, home.join(EXE)).map_err(disk));
     if done.is_err() {
         let _ = fs::remove_file(&part);
         let _ = fs::remove_dir(&home); // seulement si vide
@@ -137,7 +171,7 @@ fn refresh(tx: &Sender<Event>) {
     let tx = tx.clone();
     std::thread::spawn(move || {
         let text = curl(&format!("{}/latest/download/versions.txt", source()), &["--max-time".as_ref(), "20".as_ref()]);
-        let _ = tx.send(Event::List(text.map(|t| parse_list(&String::from_utf8_lossy(&t)))));
+        let _ = tx.send(Event::List(text.map(|t| String::from_utf8_lossy(&t).into_owned())));
     });
 }
 
@@ -171,11 +205,34 @@ async fn main() {
     let (mut online, mut status) = (false, "Recherche de mises à jour...".to_string());
     let (mut selected, mut first) = (0usize, 0usize);
     let mut busy: Option<(Id, u64)> = None;
+    // Remplacement du lanceur : en cours, puis inutile ou déjà tenté.
+    let (mut replacing, mut settled) = (false, std::env::args().any(|a| a == UPDATED));
+    if cfg!(debug_assertions) && std::env::var_os("MINIBEAM_SOURCE").is_none() {
+        settled = true; // `cargo run` ne doit pas se faire remplacer par la version publiée
+    }
+    let me = std::env::current_exe().unwrap_or_default();
     loop {
         let mut play = None;
         for event in rx.try_iter() {
             match event {
-                Event::List(Ok(v)) => (list, online, status, selected) = (v, true, String::new(), 0),
+                Event::List(Ok(text)) => {
+                    (list, online, status, selected) = (parse_list(&text), true, String::new(), 0);
+                    let _ = fs::remove_file(me.with_extension("old")); // laissé par un remplacement
+                    if let Some((_, size)) = parse_launcher(&text).filter(|l| l.0 > LAUNCHER && !settled && busy.is_none()) {
+                        (replacing, settled, status) = (true, true, "Mise à jour du lanceur...".into());
+                        let (tx, me) = (tx.clone(), me.clone());
+                        std::thread::spawn(move || {
+                            let _ = tx.send(Event::Replaced(replace(&source(), &me, size)));
+                        });
+                    }
+                }
+                Event::Replaced(done) => {
+                    replacing = false;
+                    match done.and_then(|_| Command::new(&me).arg(UPDATED).spawn().map_err(|e| e.to_string())) {
+                        Ok(_) => return,
+                        Err(e) => status = format!("Mise à jour du lanceur ratée, le jeu reste utilisable. {e}"),
+                    }
+                }
                 Event::List(Err(e)) => status = format!("Liste en ligne indisponible. {e}"),
                 Event::Installed(id, done) => {
                     busy = None;
@@ -200,7 +257,7 @@ async fn main() {
         let k = Ui::scale();
         ui.text(&ui.bold, "MINIBEAM", (48.0, 92.0), 78.0, 0.0, WHITE);
         ui.text(&ui.medium, "Même version pour tous les joueurs d'une partie", (52.0, 124.0), 22.0, 0.0, YELLOW);
-        if button(790.0, 52.0, 160.0, 44.0, SOFT).1 && busy.is_none() {
+        if button(790.0, 52.0, 160.0, 44.0, SOFT).1 && busy.is_none() && !replacing {
             status = "Recherche de mises à jour...".into();
             refresh(&tx);
         }
@@ -246,7 +303,7 @@ async fn main() {
             draw_rectangle(50.0 * k, 570.0 * k, 900.0 * ratio * k, 70.0 * k, Color::new(1.0, 0.78, 0.12, 0.45));
             let text = format!("Téléchargement de {}  ·  {:.0} %", label(id), ratio * 100.0);
             ui.text(&ui.bold, &text, (500.0, 616.0), 32.0, 0.5, WHITE);
-        } else if let Some(v) = list.get(selected).filter(|_| delete.is_none()) {
+        } else if let Some(v) = list.get(selected).filter(|_| delete.is_none() && !replacing) {
             let here = local.contains(&v.id);
             let update = selected == 0 && !local.is_empty();
             let text = if here { "Jouer" } else if update { "Mettre à jour et jouer" } else { "Installer et jouer" };
@@ -291,6 +348,15 @@ mod tests {
         let list = parse_list("0.2.0 10 2026-12-12 Magny-Cours\r\n../../x 5 d n\n0.10.0 7 2026-12-13\n1.2 3 d\n\n");
         assert_eq!(list.iter().map(|v| v.id).collect::<Vec<_>>(), [[0, 10, 0], [0, 2, 0]]);
         assert_eq!((list[1].size, list[1].notes.as_str()), (10, "Magny-Cours"));
+    }
+
+    #[test]
+    fn launcher_line_is_read_and_is_not_a_game_version() {
+        let text = "launcher 2 1339392 abc\n0.4.0 10 2026-12-12 Notes\n";
+        assert_eq!(parse_launcher(text), Some((2, 1339392)));
+        assert_eq!(parse_list(text).len(), 1);
+        assert_eq!(parse_launcher("launcher x 3\n"), None);
+        assert_eq!(parse_launcher("0.4.0 10 d n"), None);
     }
 
     #[test]

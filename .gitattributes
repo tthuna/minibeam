@@ -1,0 +1,6 @@
+# Mêmes fins de ligne pour tous : évite les faux conflits entre PC.
+* text=auto eol=lf
+*.mesh binary
+*.bin binary
+*.npy binary
+*.hdr binary
