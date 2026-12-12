@@ -30,7 +30,19 @@ pub const PAINTS: [(&str, [f32; 3]); 8] = [
 ];
 pub const WHEELS: [&str; 3] = ["5 branches or", "10 branches argent", "7 branches blanches"];
 
-const SHADOW_SIZE: u32 = 3072;
+/// Réglages graphiques : nom et valeurs possibles, de la plus légère à la plus belle.
+pub const GRAPHICS: [(&str, &[&str]); 6] = [
+    ("Résolution 3D", &["50 %", "75 %", "100 %"]),
+    ("Ombres", &["Basses", "Moyennes", "Hautes"]),
+    ("Anticrénelage", &["Non", "2x", "4x"]),
+    ("Occlusion ambiante", &["Non", "Oui"]),
+    ("Lueur", &["Non", "Oui"]),
+    ("Flou de mouvement", &["Non", "Oui"]),
+];
+pub type Graphics = [u8; GRAPHICS.len()];
+pub const PRESETS: [(&str, Graphics); 3] =
+    [("Basse", [1, 0, 0, 0, 0, 0]), ("Moyenne", [2, 1, 1, 0, 1, 1]), ("Haute", [2, 2, 2, 1, 1, 1])];
+
 /// Demi-côté de la zone d'ombre autour de la voiture, en mètres.
 const SHADOW_REACH: f32 = 55.0;
 pub const MAX_SPRITES: usize = 4096;
@@ -119,6 +131,26 @@ struct TerrainUniforms {
     cars: [Vec4; 16],
 }
 
+#[repr(C)]
+struct PostUniforms {
+    frame: Frame,
+    opts: Vec4,
+    cars: [Vec4; 16],
+}
+
+/// Passe et image qu'elle produit.
+type Target = (RenderPass, TextureId);
+
+/// Cibles de rendu, recréées quand la fenêtre ou les réglages changent.
+struct Targets {
+    key: (u32, u32, Graphics),
+    shadow: Target,
+    scene: Target,
+    ao: Target,
+    /// Lueur proche puis lointaine ; deux images chacune, pour le flou en deux temps.
+    glow: [Target; 4],
+}
+
 struct Mesh {
     vertices: BufferId,
     indices: BufferId,
@@ -132,8 +164,13 @@ pub struct Renderer {
     terrain_pipeline: Pipeline,
     sky_pipeline: Pipeline,
     sprite_pipeline: Pipeline,
-    shadow_pass: RenderPass,
-    shadow_map: TextureId,
+    ao_pipeline: Pipeline,
+    glow_pipeline: Pipeline,
+    final_pipeline: Pipeline,
+    targets: Option<Targets>,
+    pub graphics: Graphics,
+    /// Caméra de l'image précédente et position de l'œil, pour le flou de mouvement.
+    last_camera: (Mat4, Vec3),
     white: TextureId,
     sky: TextureId,
     garage_env: TextureId,
@@ -215,6 +252,59 @@ fn texture(ctx: &mut dyn RenderingBackend, bytes: &[u8], exact: bool) -> Texture
         }
     }
     id
+}
+
+fn target(ctx: &mut dyn RenderingBackend, w: u32, h: u32, format: TextureFormat, samples: i32) -> TextureId {
+    // Profondeur lue au texel près : la comparaison des ombres n'accepte pas d'interpolation.
+    let filter = if matches!(format, TextureFormat::Depth32) { FilterMode::Nearest } else { FilterMode::Linear };
+    ctx.new_render_texture(TextureParams {
+        width: w.max(1),
+        height: h.max(1),
+        format,
+        min_filter: filter,
+        mag_filter: filter,
+        sample_count: samples,
+        ..Default::default()
+    })
+}
+
+impl Targets {
+    fn new(ctx: &mut dyn RenderingBackend, key: (u32, u32, Graphics)) -> Self {
+        const HDR: TextureFormat = TextureFormat::RGBA16F;
+        let (w, h, g) = key;
+        let scaled = |v: u32| v * (g[0] as u32 + 2) / 4;
+        let (w, h) = (scaled(w), scaled(h));
+        let side = 1024 << g[1];
+        let shadow_map = target(ctx, side, side, TextureFormat::Depth32, 1);
+        // Couleur inutilisée : sans elle, certains pilotes refusent le framebuffer.
+        let unused = target(ctx, side, side, TextureFormat::RGBA8, 1);
+        let shadow = (ctx.new_render_pass(unused, Some(shadow_map)), shadow_map);
+
+        let samples = 1 << g[2];
+        let image = target(ctx, w, h, HDR, 1);
+        let depth = target(ctx, w, h, TextureFormat::Depth32, samples);
+        let pass = if samples > 1 {
+            let smooth = target(ctx, w, h, HDR, samples);
+            ctx.new_render_pass_mrt(&[smooth], Some(&[image]), Some(depth))
+        } else {
+            ctx.new_render_pass(image, Some(depth))
+        };
+        let mut plain = |div: u32| {
+            let t = target(ctx, w / div, h / div, HDR, 1);
+            (ctx.new_render_pass(t, None), t)
+        };
+        Targets { key, shadow, scene: (pass, image), ao: plain(2), glow: [4, 4, 16, 16].map(&mut plain) }
+    }
+
+    fn delete(self, ctx: &mut dyn RenderingBackend) {
+        // Une passe supprime ses propres images, sauf celle où l'anticrénelage est fondu.
+        if self.key.2[2] > 0 {
+            ctx.delete_texture(self.scene.1);
+        }
+        for (pass, _) in [self.shadow, self.scene, self.ao].into_iter().chain(self.glow) {
+            ctx.delete_render_pass(pass);
+        }
+    }
 }
 
 fn upload(ctx: &mut dyn RenderingBackend, v: &[Vertex], i: &[u32], groups: Vec<(u32, i32, i32)>) -> Mesh {
@@ -334,6 +424,7 @@ impl Renderer {
         let sky_source = (shaders::SKY_VS, shaders::SKY_FS);
         let sky_pipeline = pipeline(ctx, sky_source, true, &["shadowmap", "envmap"], &[], PipelineParams::default());
         let blend = PipelineParams {
+            color_write: (true, true, true, false), // l'alpha garde la profondeur du décor
             color_blend: Some(BlendState::new(
                 Equation::Add,
                 BlendFactor::Value(BlendValue::SourceAlpha),
@@ -343,18 +434,13 @@ impl Renderer {
         };
         let sprite_pipeline = pipeline(ctx, (shaders::SPRITE_VS, shaders::SPRITE_FS), false, &[], &[], blend);
 
-        let target = |format| TextureParams {
-            width: SHADOW_SIZE,
-            height: SHADOW_SIZE,
-            format,
-            min_filter: FilterMode::Nearest,
-            mag_filter: FilterMode::Nearest,
-            ..Default::default()
+        let mut post = |fs, images: &[&str]| {
+            let uniforms = [float4("opts"), float4("cars").array(16)];
+            pipeline(ctx, (shaders::POST_VS, fs), false, images, &uniforms, PipelineParams::default())
         };
-        let shadow_map = ctx.new_render_texture(target(TextureFormat::Depth32));
-        // Couleur inutilisée : sans elle, certains pilotes refusent le framebuffer.
-        let shadow_color = ctx.new_render_texture(target(TextureFormat::RGBA8));
-        let shadow_pass = ctx.new_render_pass(shadow_color, Some(shadow_map));
+        let ao_pipeline = post(shaders::AO_FS, &["scene"]);
+        let glow_pipeline = post(shaders::GLOW_FS, &["scene"]);
+        let final_pipeline = post(shaders::FINAL_FS, &["scene", "aomap", "glowNear", "glowFar"]);
 
         let mut ground_textures = vec![texture(ctx, SURFACE_PNG, true), texture(ctx, ALONG_PNG, true)];
         ground_textures.extend(GROUND.map(|b| texture(ctx, b, false)));
@@ -368,8 +454,12 @@ impl Renderer {
             terrain_pipeline,
             sky_pipeline,
             sprite_pipeline,
-            shadow_pass,
-            shadow_map,
+            ao_pipeline,
+            glow_pipeline,
+            final_pipeline,
+            targets: None,
+            graphics: PRESETS[2].1,
+            last_camera: (Mat4::IDENTITY, Vec3::INFINITY),
             white: texture(ctx, &[], false),
             sky: texture(ctx, asset!("textures/sky.jpg"), false),
             garage_env: texture(ctx, asset!("textures/garage_env.jpg"), false),
@@ -389,11 +479,20 @@ impl Renderer {
         }
     }
 
-    pub fn draw(&self, scene: &Scene) {
+    pub fn draw(&mut self, scene: &Scene, dt: f32) {
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();
         let ctx: &mut dyn RenderingBackend = gl.quad_context;
         let (w, h) = window::screen_size();
+        let key = (w as u32, h as u32, self.graphics);
+        if self.targets.as_ref().is_none_or(|t| t.key != key) {
+            if let Some(old) = self.targets.take() {
+                old.delete(ctx);
+            }
+        }
+        let targets = self.targets.get_or_insert_with(|| Targets::new(ctx, key));
+        let (shadow, picture, ao, glow) = (targets.shadow, targets.scene, targets.ao, targets.glow);
+        let shadow_size = 1024 << self.graphics[1];
         let projection = Mat4::perspective_rh_gl(scene.fov, w / h, 0.15, 5000.0);
         let camera = projection * Mat4::look_at_rh(scene.eye, scene.target, Vec3::Y);
         let sun = if scene.garage { vec3(0.15, 0.98, 0.12).normalize() } else { SUN };
@@ -403,7 +502,7 @@ impl Renderer {
         let reach = if scene.garage { 8.0 } else { SHADOW_REACH };
         let focus = if scene.garage { Vec3::ZERO } else { scene.eye + ahead * (reach * 0.7) };
         let view = Mat4::look_at_rh(sun * 150.0, Vec3::ZERO, Vec3::Z);
-        let texel = reach * 2.0 / SHADOW_SIZE as f32;
+        let texel = reach * 2.0 / shadow_size as f32;
         let f = (view.transform_point3(focus) / texel).round() * texel;
         let (near, far) = (-f.z - 150.0, -f.z + 150.0);
         let light = Mat4::orthographic_rh_gl(f.x - reach, f.x + reach, f.y - reach, f.y + reach, near, far) * view;
@@ -417,7 +516,7 @@ impl Renderer {
         };
         let envmap = if scene.garage { self.garage_env } else { self.sky };
 
-        ctx.begin_pass(Some(self.shadow_pass), PassAction::clear_color(1.0, 1.0, 1.0, 1.0));
+        ctx.begin_pass(Some(shadow.0), PassAction::clear_color(1.0, 1.0, 1.0, 1.0));
         ctx.apply_pipeline(&self.object_shadow);
         // La carte d'ombre est la cible de cette passe : on lie du blanc à sa place.
         self.draw_objects(ctx, scene, &frame, light, true, self.white, envmap);
@@ -426,28 +525,28 @@ impl Renderer {
         if !scene.sprites.is_empty() {
             ctx.buffer_update(self.sprites.vertices, BufferSource::slice(scene.sprites));
         }
-        ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
+        // Coin d'écran vers direction de vue
+        let right = ahead.cross(Vec3::Y).normalize_or_zero();
+        let tan = (scene.fov * 0.5).tan();
+        let rays = Mat4::from_mat3(Mat3::from_cols(right * tan * w / h, right.cross(ahead) * tan, ahead));
+        let mut cars = [Vec4::ZERO; 16];
+        for (slot, car) in cars.chunks_exact_mut(2).zip(scene.cars) {
+            let f = forward(&car.points);
+            slot[0] = center(&car.points).extend(1.0);
+            slot[1] = Vec2::new(f.x, f.z).normalize_or_zero().extend(0.0).extend(0.0);
+        }
+        ctx.begin_pass(Some(picture.0), PassAction::clear_color(0.0, 0.0, 0.0, 5000.0));
         if !scene.garage {
             // Le ciel d'abord : miniquad coupe le test de profondeur quand on n'écrit pas la profondeur.
             ctx.apply_pipeline(&self.sky_pipeline);
-            // Coin d'écran vers direction de vue
-            let right = ahead.cross(Vec3::Y).normalize_or_zero();
-            let tan = (scene.fov * 0.5).tan();
-            let rays = Mat3::from_cols(right * tan * w / h, right.cross(ahead) * tan, ahead);
-            draw_mesh(ctx, &self.screen, &frame(camera, Mat4::from_mat3(rays)), |_| vec![self.shadow_map, envmap]);
+            draw_mesh(ctx, &self.screen, &frame(camera, rays), |_| vec![shadow.1, envmap]);
         }
         ctx.apply_pipeline(&self.object);
-        self.draw_objects(ctx, scene, &frame, camera, false, self.shadow_map, envmap);
+        self.draw_objects(ctx, scene, &frame, camera, false, shadow.1, envmap);
         if !scene.garage {
             ctx.apply_pipeline(&self.terrain_pipeline);
-            let mut images = vec![self.shadow_map, envmap];
+            let mut images = vec![shadow.1, envmap];
             images.extend(&self.ground_textures);
-            let mut cars = [Vec4::ZERO; 16];
-            for (slot, car) in cars.chunks_exact_mut(2).zip(scene.cars) {
-                let f = forward(&car.points);
-                slot[0] = center(&car.points).extend(1.0);
-                slot[1] = Vec2::new(f.x, f.z).normalize_or_zero().extend(0.0).extend(0.0);
-            }
             let (hx, hz) = TRACK.half();
             let uniforms = TerrainUniforms {
                 frame: frame(camera, Mat4::IDENTITY),
@@ -470,6 +569,42 @@ impl Renderer {
             ctx.draw(0, scene.sprites.len() as i32 / 4 * 6, 1);
             unsafe { gl::glDepthMask(1) };
         }
+        ctx.end_render_pass();
+
+        let [.., with_ao, with_glow, with_blur] = self.graphics.map(|v| v > 0);
+        // Pose de 1/120 s quelle que soit la cadence ; rien après une réapparition ni au garage.
+        let jumped = scene.garage || self.last_camera.1.distance(scene.eye) > 12.0;
+        let blur = if with_blur && !jumped { (1.0 / 120.0 / dt.max(0.001)).min(2.0) } else { 0.0 };
+        let flag = |b: bool| b as u8 as f32;
+        let mut uniforms = PostUniforms {
+            frame: Frame { mvp: self.last_camera.0, ..frame(camera, rays) },
+            opts: Vec4::ZERO,
+            cars,
+        };
+        self.last_camera = (camera, scene.eye);
+        let mut step = |to: Target, pipeline: &Pipeline, from: TextureId, opts: Vec4| {
+            uniforms.opts = opts;
+            ctx.begin_pass(Some(to.0), PassAction::Nothing);
+            ctx.apply_pipeline(pipeline);
+            draw_mesh(ctx, &self.screen, &uniforms, |_| vec![from]);
+            ctx.end_render_pass();
+        };
+        if with_ao {
+            step(ao, &self.ao_pipeline, picture.1, Vec4::ZERO);
+        }
+        if with_glow {
+            let (across, down) = (vec4(2.0, 1.0, 0.0, 0.0), vec4(2.0, 0.0, 1.0, 0.0));
+            step(glow[0], &self.glow_pipeline, picture.1, Vec4::ZERO);
+            step(glow[1], &self.glow_pipeline, glow[0].1, across);
+            step(glow[0], &self.glow_pipeline, glow[1].1, down);
+            step(glow[2], &self.glow_pipeline, glow[0].1, vec4(1.0, 0.0, 0.0, 0.0));
+            step(glow[3], &self.glow_pipeline, glow[2].1, across);
+            step(glow[2], &self.glow_pipeline, glow[3].1, down);
+        }
+        uniforms.opts = vec4(flag(with_ao), flag(with_glow), blur, scene.cars.len().min(8) as f32);
+        ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
+        ctx.apply_pipeline(&self.final_pipeline);
+        draw_mesh(ctx, &self.screen, &uniforms, |_| vec![picture.1, ao.1, glow[0].1, glow[2].1]);
         ctx.end_render_pass();
     }
 

@@ -3,7 +3,7 @@
 use crate::audio::{Audio, Sound, VOLUMES};
 use crate::net;
 use crate::physics::{rest_nodes, Look, NODES, POINTS, SPECS};
-use crate::render::{CarView, Renderer, Scene, PAINTS, WHEELS};
+use crate::render::{CarView, Graphics, Renderer, Scene, GRAPHICS, PAINTS, PRESETS, WHEELS};
 use crate::ui::{Ui, DIM, YELLOW};
 use macroquad::prelude::*;
 use std::net::SocketAddr;
@@ -54,12 +54,33 @@ fn parse_settings(text: &str) -> ([u8; VOLUMES.len()], bool) {
     (volumes, n.next().flatten() == Some(1))
 }
 
+/// Un réglage absent ou abîmé reprend sa meilleure valeur.
+fn parse_graphics(text: &str) -> Graphics {
+    let mut n = text.split_whitespace().map(|w| w.parse::<u8>().ok());
+    GRAPHICS.map(|(_, values)| n.next().flatten().filter(|v| (*v as usize) < values.len()).unwrap_or(values.len() as u8 - 1))
+}
+
 impl App {
     pub fn load_settings(&mut self) {
+        self.renderer.graphics = parse_graphics(&load("graphismes.txt"));
         (self.audio.volumes, self.fullscreen) = parse_settings(&load("parametres.txt"));
         if self.fullscreen {
             set_fullscreen(true);
         }
+    }
+
+    /// Ligne 0 : qualité d'ensemble ; ensuite, un réglage par ligne.
+    fn set_graphics(&mut self, row: usize, step: i32) {
+        let g = &mut self.renderer.graphics;
+        let cycle = |v: usize, n: usize| (v as i32 + step).rem_euclid(n as i32) as usize;
+        if row == 0 {
+            let now = PRESETS.iter().position(|p| p.1 == *g).unwrap_or(1);
+            *g = PRESETS[cycle(now, PRESETS.len())].1;
+        } else {
+            g[row - 1] = cycle(g[row - 1] as usize, GRAPHICS[row - 1].1.len()) as u8;
+        }
+        let text: Vec<_> = g.iter().map(|v| v.to_string()).collect();
+        save("graphismes.txt", text.join(" "));
     }
 
     /// Modifie une ligne de la page Paramètres et l'enregistre.
@@ -120,15 +141,16 @@ enum Page {
     Join,
     Garage,
     Settings,
+    Graphics,
 }
 
 /// Lignes de la page et action de la souris : (ligne survolée, clic, sens du clic sur une flèche).
-fn rows(ui: &Ui, labels: &[(String, Option<String>)], selected: usize, top: f32) -> Option<(usize, bool, i32)> {
+fn rows(ui: &Ui, labels: &[(String, Option<String>)], selected: usize, top: f32, pitch: f32) -> Option<(usize, bool, i32)> {
     let k = Ui::scale();
     let (mx, my) = mouse_position();
     let mut hit = None;
     for (i, (label, value)) in labels.iter().enumerate() {
-        let (x, y, w, h) = (50.0, top + i as f32 * 62.0, 400.0, 52.0);
+        let (x, y, w, h) = (50.0, top + i as f32 * pitch, 400.0, pitch.min(56.0) - 4.0);
         let on = i == selected;
         let fill = if on { YELLOW } else { Color::new(1.0, 1.0, 1.0, 0.07) };
         draw_rectangle(x * k, y * k, w * k, h * k, fill);
@@ -180,7 +202,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         let shift = vec3(yaw.cos(), 0.0, -yaw.sin()) * -1.25;
         let car = [showroom(app.look, 0.0)];
         let scene = Scene { garage: true, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, cars: &car, sprites: &[] };
-        app.renderer.draw(&scene);
+        app.renderer.draw(&scene, get_frame_time());
 
         let (ui, k) = (&app.ui, Ui::scale());
         draw_rectangle(0.0, 0.0, 500.0 * k, screen_height(), PANEL);
@@ -202,12 +224,20 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             Page::Settings => {
                 let volume = |(name, v): (&&str, &u8)| (name.to_string(), Some(if *v == 0 { "Muet".into() } else { format!("{} %", v * 10) }));
                 let mut l: Vec<_> = VOLUMES.iter().zip(&app.audio.volumes).map(volume).collect();
-                l.extend([("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())), plain("Retour")]);
+                l.extend([("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())), plain("Graphismes"), plain("Retour")]);
+                l
+            }
+            Page::Graphics => {
+                let g = &app.renderer.graphics;
+                let quality = PRESETS.iter().find(|p| p.1 == *g).map_or("Personnalisée", |p| p.0);
+                let mut l = vec![("Qualité".to_string(), Some(quality.to_string()))];
+                l.extend(GRAPHICS.iter().zip(g).map(|((name, values), v)| (name.to_string(), Some(values[*v as usize].to_string()))));
+                l.push(plain("Retour"));
                 l
             }
         };
         let top = if page == Page::Join { 300.0 } else { 170.0 };
-        let hit = rows(ui, &labels, selected, top);
+        let hit = rows(ui, &labels, selected, top, if page == Page::Graphics { 54.0 } else { 62.0 });
         match page {
             Page::Join => {
                 ui.text(&ui.medium, "Adresse IP Radmin de l'hôte (Ctrl+V pour coller)", (50.0, 190.0), 21.0, 0.0, DIM);
@@ -223,6 +253,9 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 stat(ui, 488.0, "Puissance", &format!("{:.0} ch", spec.power / 735.5), spec.power / 250_000.0);
                 stat(ui, 526.0, "Adhérence", &format!("{:.0} %", spec.grip * 100.0), spec.grip / 1.1);
                 stat(ui, 564.0, "Transmission", drive, if spec.front > 0.0 { 1.0 } else { 0.5 });
+            }
+            Page::Graphics => {
+                ui.text(&ui.medium, &format!("{} images/s", get_fps()), (450.0, 640.0), 21.0, 1.0, YELLOW);
             }
             Page::Main | Page::Settings => {}
         }
@@ -252,9 +285,14 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
 
         let keys = is_key_pressed(KeyCode::Right) as i32 - is_key_pressed(KeyCode::Left) as i32;
         let step = if keys != 0 { keys } else { clicked.map_or(enter as i32, |c| c.2) };
-        if page == Page::Settings && selected + 1 < labels.len() {
+        if page == Page::Settings && labels[selected].1.is_some() {
             if step != 0 {
                 app.set(selected, step);
+            }
+        } else if page == Page::Graphics && labels[selected].1.is_some() {
+            if step != 0 {
+                app.set_graphics(selected, step);
+                app.audio.play(Sound::Click, 0.5);
             }
         } else if page == Page::Garage && selected < 3 {
             if step != 0 {
@@ -285,6 +323,8 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                         (Page::Main, 1) => (Page::Join, 0),
                         (Page::Main, 2) => (Page::Garage, 0),
                         (Page::Main, _) => (Page::Settings, 0),
+                        (Page::Settings, 5) => (Page::Graphics, 0),
+                        (Page::Graphics, _) => (Page::Settings, 5),
                         _ => (Page::Main, 0),
                     };
                 }
@@ -305,13 +345,14 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             if page == Page::Main {
                 return None;
             }
-            (page, selected) = (Page::Main, 0);
+            (page, selected) = if page == Page::Graphics { (Page::Settings, 5) } else { (Page::Main, 0) };
         }
         #[cfg(debug_assertions)]
         {
             match crate::dev::page().as_str() {
                 "garage" => page = Page::Garage,
                 "settings" => page = Page::Settings,
+                "graphics" => page = Page::Graphics,
                 _ => {}
             }
             crate::dev::shot();
@@ -336,6 +377,15 @@ mod tests {
         assert_eq!(parse_settings("7 0 10 3 1"), ([7, 0, 10, 3], true));
         assert_eq!(parse_settings("99 x -1"), ([10; 4], false));
         assert_eq!(parse_settings(""), ([10; 4], false));
+    }
+
+    #[test]
+    fn graphics_survive_a_damaged_file_and_presets_are_valid() {
+        assert_eq!(parse_graphics("0 1 2 0 1 0"), [0, 1, 2, 0, 1, 0]);
+        assert_eq!(parse_graphics("3 x 9"), PRESETS[2].1);
+        for (_, p) in PRESETS {
+            assert_eq!(parse_graphics(&p.map(|v| v.to_string()).join(" ")), p);
+        }
     }
 
     #[test]

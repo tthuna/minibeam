@@ -259,7 +259,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             eye.y = eye.y.max(TRACK.ground(eye.x, eye.z).0 + 0.5);
             let sprites = effects.sprites(eye, dt);
             let fov = 0.95 + (speed / 70.0).min(1.0) * 0.25;
-            app.renderer.draw(&Scene { garage: false, eye, target, fov, cars: &cars, sprites: &sprites });
+            app.renderer.draw(&Scene { garage: false, eye, target, fov, cars: &cars, sprites: &sprites }, dt);
             let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
             app.audio.update(&sounds, &Listener { me, ear: eye, right, speed, gravel: gravel.min(1.0) }, dt);
         } else {

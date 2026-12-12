@@ -6,6 +6,7 @@ uniform mat4 model;
 uniform mat4 light;
 uniform vec4 eye;    // xyz, w : temps
 uniform vec4 sun;    // direction, w : 1 dans le garage
+vec3 display(vec3 c) { return pow((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3(1.0 / 2.2)); }
 "#;
 
 const LIGHTING: &str = r#"
@@ -24,7 +25,7 @@ vec3 env(vec3 d, float lod) {
     return sun.w > 0.5 ? c : mix(vec3(0.075, 0.085, 0.05), c, smoothstep(-0.06, 0.03, d.y));
 }
 float shadow(vec3 world, vec3 n) {
-    vec4 q = light * vec4(world + n * 0.05, 1.0);
+    vec4 q = light * vec4(world + n * max(0.05, 150.0 / float(textureSize(shadowmap, 0).x)), 1.0);
     vec3 p = q.xyz * 0.5 + 0.5;
     if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 1.0;
     float lit = 0.0;
@@ -41,11 +42,10 @@ vec3 ambient(vec3 n) {
     vec3 sky = env(normalize(vec3(n.x, abs(n.y) + 0.25, n.z)), 7.0) * 1.25;
     return mix(vec3(0.13, 0.135, 0.09), sky, n.y * 0.5 + 0.5);
 }
-// Mise en image : ACES puis gamma, et brume atmosphérique vers l'horizon
+// Mise en image : ACES puis gamma, et brume atmosphérique vers l'horizon.
+// Non bornée à 1 : le post-traitement y retrouve l'intensité des hautes lumières.
 vec3 finish(vec3 c, vec3 world) {
-    c *= 0.82;
-    c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
-    c = pow(c, vec3(1.0 / 2.2));
+    c = display(max(c, vec3(0.0)) * 0.82);
     if (sun.w > 0.5) return c;
     vec3 d = world - eye.xyz;
     float dist = length(d);
@@ -162,7 +162,7 @@ void main() {
     float power = mix(900.0, 12.0, sqrt(rough));
     if (m != 5) c += sunColor() * lit * ndl * fresnel * pow(max(dot(n, h), 0.0), power) * (power + 8.0) / 26.0;
     if (mirror > 0.0) c += env(reflect(-view, n), 0.5 + rough * 8.0) * fresnel * mirror * mix(0.5, 1.0, ao);
-    frag = vec4(finish(c + glow, vWorld), 1.0);
+    frag = vec4(finish(c + glow, vWorld), 1.0 / gl_FragCoord.w); // alpha : profondeur en mètres
 }
 "#;
 
@@ -276,7 +276,7 @@ void main() {
     float fres = pow(1.0 - max(dot(n, view), 0.0), 5.0);
     c += sunColor() * lit * gloss * (0.03 + 0.25 * fres) * pow(max(dot(n, normalize(view + sun.xyz)), 0.0), 24.0);
     c += env(reflect(-view, n), 6.0) * fres * 0.25 * gloss * ao;
-    frag = vec4(finish(c, vWorld), 1.0);
+    frag = vec4(finish(c, vWorld), 1.0 / gl_FragCoord.w);
 }
 "#;
 
@@ -298,7 +298,7 @@ out vec4 frag;
 void main() {
     vec3 d = normalize(vDir);
     vec3 haze = envRaw(normalize(vec3(d.x, 0.04, d.z)), 7.0);
-    frag = vec4(mix(haze, envRaw(d, 0.0), smoothstep(0.0, 0.12, d.y)), 1.0);
+    frag = vec4(mix(haze, envRaw(d, 0.0), smoothstep(0.0, 0.12, d.y)), 5000.0);
 }
 "#;
 
@@ -331,6 +331,149 @@ void main() {
 }
 "#;
 
+pub const POST_VS: &str = r#"
+in vec3 pos;
+in vec2 uv;
+in vec4 normal;
+in vec4 color;
+out vec2 vUv;
+void main() {
+    vUv = pos.xy * 0.5 + 0.5;
+    gl_Position = vec4(pos.xy, 0.0, 1.0);
+}
+"#;
+
+/// Occlusion ambiante : part du voisinage qui masque chaque point. Sortie : lumière, profondeur.
+pub const AO_FS: &str = r#"
+uniform sampler2D scene;
+in vec2 vUv;
+out vec4 frag;
+const float RADIUS = 0.7;
+const int COUNT = 14;
+vec3 at(vec2 uv) { return mat3(model) * vec3(uv * 2.0 - 1.0, 1.0) * textureLod(scene, uv, 0.0).a; }
+vec3 shorter(vec3 a, vec3 b) { return dot(a, a) < dot(b, b) ? a : b; }
+void main() {
+    float z = textureLod(scene, vUv, 0.0).a;
+    frag = vec4(1.0, z, 0.0, 1.0);
+    if (z > 60.0) return;
+    vec3 p = at(vUv);
+    vec2 t = 1.0 / vec2(textureSize(scene, 0));
+    vec3 dx = shorter(at(vUv + vec2(t.x, 0.0)) - p, p - at(vUv - vec2(t.x, 0.0)));
+    vec3 dy = shorter(at(vUv + vec2(0.0, t.y)) - p, p - at(vUv - vec2(0.0, t.y)));
+    vec3 n = normalize(cross(dx, dy) + vec3(1e-9));
+    if (dot(n, p) > 0.0) n = -n;
+    vec2 reach = min(RADIUS / (2.0 * z * vec2(length(model[0].xyz), length(model[1].xyz))), vec2(0.15));
+    float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float hidden = 0.0;
+    for (int i = 0; i < COUNT; i++) {
+        float a = turn + float(i) * 2.3999632, r = (float(i) + 0.5) / float(COUNT);
+        vec3 q = at(vUv + vec2(cos(a), sin(a)) * reach * r) - p;
+        float d = max(length(q), 1e-4);
+        hidden += max(dot(q / d, n) - 0.15 - z * 0.004, 0.0) * (1.0 - smoothstep(0.3, 1.0, d / RADIUS));
+    }
+    float ao = clamp(1.0 - hidden / float(COUNT) * 2.6, 0.0, 1.0);
+    frag.r = mix(ao, 1.0, smoothstep(25.0, 60.0, z));
+}
+"#;
+
+const UNDISPLAY: &str = r#"
+// Inverse exact de display()
+vec3 undisplay(vec3 c) {
+    vec3 y = pow(clamp(c, 0.0, 1.009), vec3(2.2));
+    vec3 a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y;
+    return (sqrt(b * b + 0.56 * a * y) - b) / (2.0 * a);
+}
+"#;
+
+/// Lueur : extraction des hautes lumières, réduction, puis flou gaussien séparé.
+pub const GLOW_FS: &str = r#"
+uniform vec4 opts;   // x : 0 extraction, 1 réduction, 2 flou ; yz : direction du flou
+uniform sampler2D scene;
+in vec2 vUv;
+out vec4 frag;
+void main() {
+    vec2 t = 1.0 / vec2(textureSize(scene, 0));
+    vec3 c = vec3(0.0);
+    if (opts.x > 1.5) {
+        for (int i = -6; i <= 6; i++) c += textureLod(scene, vUv + opts.yz * t * float(i), 0.0).rgb * exp(-float(i * i) / 14.0);
+        frag = vec4(c / 6.62, 1.0);
+        return;
+    }
+    for (int k = 0; k < 4; k++) {
+        vec4 s = textureLod(scene, vUv + t * vec2(k % 2 == 0 ? -1.0 : 1.0, k < 2 ? -1.0 : 1.0), 0.0);
+        if (opts.x < 0.5) {
+            s.rgb = min(undisplay(s.rgb), vec3(10.0));
+            s.rgb *= smoothstep(1.4, 5.0, max(s.r, max(s.g, s.b))) * (s.a > 4000.0 ? 0.35 : 1.0);
+        }
+        c += s.rgb * 0.25;
+    }
+    frag = vec4(c, 1.0);
+}
+"#;
+
+/// Image finale : flou de mouvement, occlusion, lueur.
+pub const FINAL_FS: &str = r#"
+uniform vec4 opts;       // occlusion, lueur, durée du flou, nombre de voitures
+uniform vec4 cars[16];
+uniform sampler2D scene;
+uniform sampler2D aomap;
+uniform sampler2D glowNear;
+uniform sampler2D glowFar;
+in vec2 vUv;
+out vec4 frag;
+vec3 worldAt(vec2 uv, float z) { return eye.xyz + mat3(model) * vec3(uv * 2.0 - 1.0, 1.0) * z; }
+// Les voitures suivent la caméra : elles restent nettes, et ne bavent pas sur la piste.
+bool onCar(vec3 p) {
+    for (int i = 0; i < int(opts.w); i++) {
+        vec3 d = p - cars[i * 2].xyz;
+        vec2 f = cars[i * 2 + 1].xy;
+        vec2 q = abs(vec2(dot(d.xz, vec2(f.y, -f.x)), dot(d.xz, f)));
+        if (q.x < 1.05 && q.y < 2.45 && d.y > -0.64 && d.y < 1.3) return true;
+    }
+    return false;
+}
+void main() {
+    vec4 s = textureLod(scene, vUv, 0.0);
+    vec3 c = s.rgb;
+    if (opts.z > 0.0) {
+        vec3 world = worldAt(vUv, s.a);
+        vec4 before = mvp * vec4(world, 1.0);
+        if (before.w > 0.1 && !onCar(world)) {
+            vec2 v = (vUv - (before.xy / before.w * 0.5 + 0.5)) * opts.z;
+            v *= min(1.0, 0.035 / max(length(v), 1e-6));
+            float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+            float total = 1.0;
+            for (int i = 0; i < 9; i++) {
+                vec2 uv = clamp(vUv + v * ((float(i) + 0.5 + noise) / 9.0 - 0.5), 0.0, 1.0);
+                vec4 q = textureLod(scene, uv, 0.0);
+                if (onCar(worldAt(uv, q.a))) continue;
+                c += q.rgb;
+                total += 1.0;
+            }
+            c /= total;
+        }
+    }
+    if (opts.x > 0.5) {
+        // Le bruit a un motif d'environ 4 x 4 pixels : on le lisse sans franchir les bords
+        vec2 t = 1.0 / vec2(textureSize(aomap, 0));
+        float sum = 0.0, total = 0.0;
+        for (int x = -2; x < 2; x++)
+            for (int y = -2; y < 2; y++) {
+                vec2 q = textureLod(aomap, vUv + (vec2(x, y) + 0.5) * t, 0.0).rg;
+                float w = 1.0 / (0.02 + abs(q.g - s.a) / max(s.a, 0.1));
+                sum += q.r * w;
+                total += w;
+            }
+        c *= sum / total;
+    }
+    if (opts.y > 0.5) {
+        vec3 glow = textureLod(glowNear, vUv, 0.0).rgb * 0.10 + textureLod(glowFar, vUv, 0.0).rgb * 0.12;
+        c = display(undisplay(c) + glow);
+    }
+    frag = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+"#;
+
 pub fn source(body: &str, lit: bool) -> String {
-    format!("{COMMON}{}{body}", if lit { LIGHTING } else { "" })
+    format!("{COMMON}{}{body}", if lit { LIGHTING } else { UNDISPLAY })
 }
