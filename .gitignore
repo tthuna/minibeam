@@ -1,0 +1,7 @@
+/target
+/.env
+/assets/sounds/raw
+__pycache__/
+# Régénérés par tools/build_cars.py et build_garage.py ; contiennent des chemins locaux
+*.blend
+*.blend1

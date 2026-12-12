@@ -1,0 +1,198 @@
+//! Réseau UDP. L'hôte simule tout dans un thread ; chaque joueur (hôte compris)
+//! envoie ses touches et reçoit la position des nœuds de chaque voiture.
+
+use crate::physics::{Car, Look, Sim, POINTS, RESET, SPECS, TICK};
+use crate::track::TRACK;
+use macroquad::math::{vec3, Vec3};
+use std::io::ErrorKind;
+use std::net::{SocketAddr, UdpSocket};
+use std::time::{Duration, Instant};
+
+/// Port distinct en débogage, pour tester à côté du vrai jeu.
+pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
+pub const MAX_PLAYERS: usize = 8;
+const MAGIC: &[u8; 3] = b"MB3";
+/// Magie, joueur, voiture, tick, braquage, touches, apparence
+const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 3;
+const SNAPSHOT_LEN: usize = HEADER + 12 + POINTS * 6;
+
+pub struct Snapshot {
+    /// Voiture du joueur qui reçoit ce paquet.
+    pub you: usize,
+    pub car: usize,
+    pub tick: u32,
+    pub steer: f32,
+    pub keys: u8,
+    pub look: Look,
+    pub points: [Vec3; POINTS],
+}
+
+fn encode(you: usize, id: usize, tick: u32, car: &Car) -> Vec<u8> {
+    let points = car.points();
+    let mut out = Vec::with_capacity(SNAPSHOT_LEN);
+    out.extend(MAGIC);
+    out.extend([you as u8, id as u8]);
+    out.extend(tick.to_le_bytes());
+    out.extend(car.steer.to_le_bytes());
+    out.extend([car.keys, car.look.model, car.look.paint, car.look.wheels]);
+    for v in points[0].to_array() {
+        out.extend(v.to_le_bytes());
+    }
+    // Écarts au premier nœud, en millimètres
+    for p in points {
+        for v in (p - points[0]).to_array() {
+            out.extend(((v * 1000.0) as i16).to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Les octets viennent du réseau : tout modèle inconnu est refusé.
+fn look(b: &[u8]) -> Option<Look> {
+    let &[model, paint, wheels] = b else { return None };
+    ((model as usize) < SPECS.len()).then_some(Look { model, paint, wheels })
+}
+
+pub fn decode(b: &[u8]) -> Option<Snapshot> {
+    if b.len() != SNAPSHOT_LEN || &b[..3] != MAGIC {
+        return None;
+    }
+    let (you, car) = (b[3] as usize, b[4] as usize);
+    if you >= MAX_PLAYERS || car >= MAX_PLAYERS {
+        return None;
+    }
+    let word = |i: usize| [b[i], b[i + 1], b[i + 2], b[i + 3]];
+    let float = |i: usize| f32::from_le_bytes(word(i));
+    let origin = vec3(float(HEADER), float(HEADER + 4), float(HEADER + 8));
+    let mm = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 1000.0;
+    Some(Snapshot {
+        you,
+        car,
+        tick: u32::from_le_bytes(word(5)),
+        steer: float(9),
+        keys: b[13],
+        look: look(&b[14..17])?,
+        points: std::array::from_fn(|p| {
+            let i = HEADER + 12 + p * 6;
+            origin + vec3(mm(i), mm(i + 2), mm(i + 4))
+        }),
+    })
+}
+
+pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, look: Look) {
+    // Une perte est sans effet : l'état complet repart à l'image suivante.
+    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, look.model, look.paint, look.wheels], host);
+}
+
+/// Vide la file de réception d'un socket non bloquant.
+pub fn receive(socket: &UdpSocket, mut handle: impl FnMut(&[u8], SocketAddr)) {
+    let mut buf = [0; 1500];
+    // Borné pour qu'un flot de paquets ne gèle pas la boucle.
+    for _ in 0..1000 {
+        match socket.recv_from(&mut buf) {
+            Ok((n, from)) => handle(&buf[..n], from),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            // Windows signale ici (10054) qu'un destinataire précédent a disparu.
+            Err(_) => {}
+        }
+    }
+}
+
+pub fn start_host(port: u16) -> std::io::Result<()> {
+    let socket = UdpSocket::bind(("0.0.0.0", port))?;
+    socket.set_nonblocking(true)?;
+    std::thread::spawn(move || serve(socket));
+    Ok(())
+}
+
+fn serve(socket: UdpSocket) {
+    let mut sim = Sim { track: &TRACK, cars: (0..MAX_PLAYERS).map(|_| None).collect() };
+    let mut clients: [Option<(SocketAddr, Instant)>; MAX_PLAYERS] = [None; MAX_PLAYERS];
+    let period = Duration::from_secs_f32(TICK);
+    let mut next = Instant::now();
+    let mut tick = 0u32;
+    loop {
+        receive(&socket, |data, from| {
+            let Some((&keys, rest)) = data.strip_prefix(MAGIC).and_then(|d| d.split_first()) else { return };
+            let Some(look) = look(rest) else { return };
+            let known = clients.iter().position(|c| c.is_some_and(|c| c.0 == from));
+            let Some(slot) = known.or_else(|| clients.iter().position(|c| c.is_none())) else { return };
+            if known.is_none() {
+                sim.spawn_at_start(slot, look);
+            }
+            clients[slot] = Some((from, Instant::now()));
+            let before = sim.cars[slot].as_ref().map_or(0, |c| c.keys);
+            if keys & !before & RESET != 0 {
+                sim.reset(slot);
+            }
+            if let Some(car) = &mut sim.cars[slot] {
+                car.keys = keys;
+            }
+        });
+        for (slot, client) in clients.iter_mut().enumerate() {
+            if client.is_some_and(|c| c.1.elapsed() > Duration::from_secs(3)) {
+                *client = None;
+                sim.cars[slot] = None;
+            }
+        }
+
+        sim.tick();
+        tick += 1;
+        for (you, client) in clients.iter().enumerate() {
+            let Some((addr, _)) = client else { continue };
+            for (id, car) in sim.cars.iter().enumerate() {
+                if let Some(car) = car {
+                    let _ = socket.send_to(&encode(you, id, tick, car), addr);
+                }
+            }
+        }
+
+        next += period;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else if now - next > Duration::from_millis(250) {
+            next = now; // trop de retard : on ralentit au lieu de rattraper
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::physics::THROTTLE;
+
+    #[test]
+    fn two_clients_see_each_other_drive_over_udp() {
+        start_host(17777).unwrap();
+        let host: SocketAddr = "127.0.0.1:17777".parse().unwrap();
+        let sockets = [(); 2].map(|_| {
+            let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+            s.set_nonblocking(true).unwrap();
+            s
+        });
+        sockets[0].send_to(b"n'importe quoi", host).unwrap();
+        let mut last: [[Option<Snapshot>; 2]; 2] = Default::default();
+        for _ in 0..180 {
+            send_keys(&sockets[0], host, THROTTLE, Look { model: 2, paint: 3, wheels: 1 });
+            send_keys(&sockets[1], host, 0, Look::default());
+            for (s, seen) in sockets.iter().zip(&mut last) {
+                receive(s, |d, _| {
+                    let snap = decode(d).expect("paquet valide");
+                    let car = snap.car;
+                    seen[car] = Some(snap);
+                });
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let get = |viewer: usize, car: usize| last[viewer][car].as_ref().unwrap();
+        assert_ne!(get(0, 0).you, get(1, 0).you);
+        let driver = get(0, 0).you;
+        // Le second joueur voit avancer la voiture du premier, pas la sienne.
+        let moved = |car: usize| crate::physics::center(&get(1, car).points).distance(TRACK.grid[car].0);
+        assert!(moved(driver) > 5.0 && moved(1 - driver) < 1.5);
+        assert_eq!(get(1, driver).look, Look { model: 2, paint: 3, wheels: 1 });
+        assert_eq!(get(1, driver).keys, THROTTLE);
+        assert!(decode(b"MB2").is_none());
+    }
+}

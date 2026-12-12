@@ -1,0 +1,644 @@
+//! Carrosserie souple façon BeamNG : des nœuds (masses) reliés par des poutres
+//! (ressorts amortis) qui se déforment définitivement au-delà d'un seuil de force.
+//! Repère : y vers le haut, la voiture avance vers +z, +x est à sa GAUCHE.
+
+use crate::track::{Surface, Track};
+use macroquad::math::{vec3, Mat3, Quat, Vec3};
+
+pub const TICK: f32 = 1.0 / 60.0;
+const SUBSTEPS: usize = 33;
+const DT: f32 = TICK / SUBSTEPS as f32;
+
+const PLANES: [f32; 6] = [-2.1, -1.3, -0.45, 0.45, 1.3, 2.1];
+pub const NODES: usize = 40;
+/// Nœuds + centres des 4 roues : tout ce qu'il faut pour dessiner une voiture.
+pub const POINTS: usize = NODES + 4;
+pub const WHEEL_RADIUS: f32 = 0.33;
+
+pub const THROTTLE: u8 = 1;
+pub const BRAKE: u8 = 2;
+pub const LEFT: u8 = 4;
+pub const RIGHT: u8 = 8;
+pub const HANDBRAKE: u8 = 16;
+pub const RESET: u8 = 32;
+
+const STIFFNESS: f32 = 1.5e6;
+const DAMPING: f32 = 300.0;
+const YIELD: f32 = 9_000.0;
+const GRAVITY: f32 = 9.81;
+const SUSPENSION_TOP: f32 = 0.3;
+const SUSPENSION_REST: f32 = 0.4;
+
+/// x : 0 droite, 1 milieu, 2 gauche ; y : 0 bas, 1 haut ; z : tranche, de l'arrière vers l'avant.
+pub const fn node(x: usize, y: usize, z: usize) -> usize {
+    z * 6 + y * 3 + x
+}
+/// Nœuds du toit : x = 0 droite, 1 gauche ; front = 0 arrière, 1 avant.
+pub const fn roof(x: usize, front: usize) -> usize {
+    36 + front * 2 + x
+}
+/// (côté, tranche) de chaque roue ; les deux premières sont à l'arrière.
+const WHEELS: [(usize, usize); 4] = [(0, 1), (2, 1), (0, 4), (2, 4)];
+
+#[derive(Clone, Copy)]
+pub struct Obb {
+    pub center: Vec3,
+    pub axes: [Vec3; 3],
+    pub half: [f32; 3],
+    /// Mur long et fin : on ne sort jamais par les bouts, sinon la voiture
+    /// s'accrocherait au raccord entre deux tronçons de rail.
+    wall: bool,
+}
+
+impl Obb {
+    pub fn new(center: Vec3, size: Vec3, rot: Mat3) -> Self {
+        let wall = size.z > size.x * 3.0;
+        Obb { center, axes: [rot.x_axis, rot.y_axis, rot.z_axis], half: (size * 0.5).to_array(), wall }
+    }
+
+    /// Si `p` est dans la boîte : normale de la face la plus proche et profondeur.
+    fn penetration(&self, p: Vec3) -> Option<(Vec3, f32)> {
+        let d = p - self.center;
+        let mut best = (Vec3::ZERO, f32::MAX);
+        for i in 0..3 {
+            let x = d.dot(self.axes[i]);
+            let depth = self.half[i] - x.abs();
+            if depth <= 0.0 {
+                return None;
+            }
+            if depth < best.1 && !(self.wall && i == 2) {
+                best = (self.axes[i] * x.signum(), depth);
+            }
+        }
+        Some(best)
+    }
+
+    fn ray(&self, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
+        let d = origin - self.center;
+        let (mut near, mut far, mut normal) = (0.0f32, f32::MAX, Vec3::ZERO);
+        for i in 0..3 {
+            let (o, v) = (d.dot(self.axes[i]), dir.dot(self.axes[i]));
+            if v.abs() < 1e-6 {
+                if o.abs() > self.half[i] {
+                    return None;
+                }
+                continue;
+            }
+            let enter = (-self.half[i] * v.signum() - o) / v;
+            let exit = (self.half[i] * v.signum() - o) / v;
+            if enter > near {
+                (near, normal) = (enter, -self.axes[i] * v.signum());
+            }
+            far = far.min(exit);
+        }
+        // Normale nulle : l'origine est déjà dans la boîte.
+        (near < far && normal != Vec3::ZERO).then_some((near, normal))
+    }
+}
+
+pub struct Spec {
+    pub name: &'static str,
+    pub about: &'static str,
+    /// Puissance aux roues, en watts.
+    pub power: f32,
+    /// Part du couple envoyée à l'avant.
+    pub front: f32,
+    pub grip: f32,
+    pub turbo: bool,
+}
+
+pub const SPECS: [Spec; 6] = [
+    Spec { name: "Subaru Impreza WRX STi", about: "Berline GC8, boxer turbo", power: 206_000.0, front: 0.42, grip: 1.0, turbo: true },
+    Spec { name: "Subaru Impreza Rallye", about: "GC8 préparée, livrée 58", power: 228_000.0, front: 0.5, grip: 1.06, turbo: true },
+    Spec { name: "Subaru BRZ", about: "Coupé propulsion, boxer atmosphérique", power: 172_000.0, front: 0.0, grip: 1.0, turbo: false },
+    Spec { name: "Nissan Skyline GT-R R32", about: "BNR32, six cylindres biturbo RB26", power: 206_000.0, front: 0.30, grip: 1.03, turbo: true },
+    Spec { name: "Nissan Skyline GT-R R34", about: "BNR34, RB26DETT biturbo", power: 243_000.0, front: 0.35, grip: 1.06, turbo: true },
+    Spec { name: "Toyota Sprinter Trueno AE86", about: "Coupé panda, 4A-GE atmosphérique", power: 96_000.0, front: 0.0, grip: 0.92, turbo: false },
+];
+
+pub const REDLINE: f32 = 7200.0;
+
+/// Rapport engagé (0 = première) et régime moteur pour une vitesse en m/s.
+pub fn gear_rpm(speed: f32) -> (usize, f32) {
+    const TOP: [f32; 6] = [16.0, 26.0, 37.0, 49.0, 62.0, 80.0];
+    let gear = TOP.iter().position(|t| speed.abs() < t * 0.97).unwrap_or(5);
+    (gear, (speed.abs() / TOP[gear] * REDLINE).clamp(950.0, REDLINE))
+}
+
+struct Beam {
+    a: usize,
+    b: usize,
+    rest: f32,
+    original: f32,
+    yield_force: f32,
+}
+
+pub struct Car {
+    pos: [Vec3; NODES],
+    vel: [Vec3; NODES],
+    force: [Vec3; NODES],
+    mass: [f32; NODES],
+    beams: Vec<Beam>,
+    wheels: [Vec3; 4],
+    pub steer: f32,
+    pub keys: u8,
+    pub look: Look,
+}
+
+/// Choix du garage : indices dans SPECS, PAINTS et WHEELS de l'affichage.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Look {
+    pub model: u8,
+    pub paint: u8,
+    pub wheels: u8,
+}
+
+/// Les 8 nœuds d'une cellule de collision, indexés par bits : 1 = gauche, 2 = haut, 4 = avant.
+/// Cellules 0 à 4 : tranches de caisse ; 5 : habitacle.
+fn cell_nodes(c: usize) -> [usize; 8] {
+    std::array::from_fn(|i| {
+        let (x, y, z) = (i & 1, i >> 1 & 1, i >> 2);
+        match (c, y) {
+            (5, 1) => roof(x, z),
+            (5, _) => node(x * 2, 1, 1 + z * 3),
+            _ => node(x * 2, y, c + z),
+        }
+    })
+}
+
+/// Position des nœuds d'une voiture neuve, dans son propre repère.
+pub fn rest_nodes() -> [Vec3; NODES] {
+    let mut local = [Vec3::ZERO; NODES];
+    for (z, &pz) in PLANES.iter().enumerate() {
+        for y in 0..2 {
+            for x in 0..3 {
+                local[node(x, y, z)] = vec3(x as f32 * 0.85 - 0.85, y as f32 * 0.5, pz);
+            }
+        }
+    }
+    for x in 0..2 {
+        for (front, z) in [-0.9, 0.35].into_iter().enumerate() {
+            local[roof(x, front)] = vec3(x as f32 * 1.3 - 0.65, 1.0, z);
+        }
+    }
+    local
+}
+
+impl Car {
+    fn new(origin: Vec3, yaw: f32, look: Look) -> Self {
+        let local = rest_nodes();
+        let mass = std::array::from_fn(|i| match local[i].y {
+            0.0 => 45.0,
+            0.5 => 22.0,
+            _ => 10.0,
+        });
+        let mut beams = Vec::new();
+        for a in 0..NODES {
+            for b in a + 1..NODES {
+                let len = local[a].distance(local[b]);
+                if len < 1.45 {
+                    // Zones de déformation avant/arrière molles, habitacle rigide.
+                    let crumple = ((local[a].z + local[b].z) * 0.5).abs() > 1.0;
+                    let yield_force = YIELD * if crumple { 0.6 } else { 1.5 };
+                    beams.push(Beam { a, b, rest: len, original: len, yield_force });
+                }
+            }
+        }
+        let rot = Quat::from_rotation_y(yaw);
+        Car {
+            pos: local.map(|p| origin + rot * p),
+            vel: [Vec3::ZERO; NODES],
+            force: [Vec3::ZERO; NODES],
+            mass,
+            beams,
+            wheels: [origin; 4],
+            steer: 0.0,
+            keys: 0,
+            look,
+        }
+    }
+
+    pub fn points(&self) -> [Vec3; POINTS] {
+        std::array::from_fn(|i| if i < NODES { self.pos[i] } else { self.wheels[i - NODES] })
+    }
+
+    fn velocity(&self) -> Vec3 {
+        let total: f32 = self.mass.iter().sum();
+        self.vel.iter().zip(&self.mass).map(|(v, m)| *v * *m).sum::<Vec3>() / total
+    }
+
+    fn cell(&self, c: usize) -> Obb {
+        let p = cell_nodes(c).map(|n| self.pos[n]);
+        // Moyenne des 4 arêtes parallèles à un axe
+        let edge = |bit: usize| -> Vec3 {
+            (0..8).map(|i| if i & bit != 0 { p[i] } else { -p[i] }).sum::<Vec3>() * 0.25
+        };
+        let (ex, ey, ez) = (edge(1), edge(2), edge(4));
+        let z = ez.normalize_or_zero();
+        let x = (ex - z * ex.dot(z)).normalize_or_zero();
+        Obb {
+            center: p.iter().copied().sum::<Vec3>() / 8.0,
+            axes: [x, z.cross(x), z],
+            half: [ex.length() * 0.5, ey.length() * 0.5, ez.length() * 0.5],
+            wall: false,
+        }
+    }
+
+    fn beam_forces(&mut self) {
+        for b in &mut self.beams {
+            let d = self.pos[b.b] - self.pos[b.a];
+            let len = d.length().max(1e-4);
+            let dir = d / len;
+            let mut f = STIFFNESS * (len - b.rest);
+            if f.abs() > b.yield_force {
+                // Plasticité : la longueur au repos suit, la tôle reste pliée.
+                let rest = len - b.yield_force * f.signum() / STIFFNESS;
+                b.rest = rest.clamp(b.original * 0.35, b.original * 1.4);
+                f = STIFFNESS * (len - b.rest);
+            }
+            f += DAMPING * (self.vel[b.b] - self.vel[b.a]).dot(dir);
+            self.force[b.a] += dir * f;
+            self.force[b.b] -= dir * f;
+        }
+    }
+
+    fn wheel_forces(&mut self, track: &Track, near: &[Obb]) {
+        let spec = &SPECS[self.look.model as usize];
+        let keys = self.keys;
+        let key = |k: u8| keys & k != 0;
+        let speed = self.velocity().dot(forward(&self.pos));
+
+        let wanted = (key(LEFT) as i32 - key(RIGHT) as i32) as f32 * 0.6 / (1.0 + speed.abs() * 0.05);
+        self.steer += (wanted - self.steer).clamp(-2.5 * DT, 2.5 * DT);
+
+        // La touche frein passe en marche arrière une fois la voiture arrêtée.
+        let reversing = key(BRAKE) && !key(THROTTLE) && speed < 0.5;
+        let engine = if key(THROTTLE) {
+            // Courbe de puissance : pleine vers 6000 tr/min, creuse à bas régime
+            let rev = gear_rpm(speed).1 / 6000.0;
+            (spec.power * (1.0 - 0.45 * (1.0 - rev).powi(2)) / speed.abs().max(1.0)).min(9_000.0)
+        } else if reversing && speed > -12.0 {
+            -5_000.0
+        } else {
+            0.0
+        };
+        let braking = key(BRAKE) && !reversing;
+
+        for (i, (side, plane)) in WHEELS.into_iter().enumerate() {
+            let (hub, strut) = (node(side, 0, plane), node(side, 1, plane));
+            let rear = i < 2;
+            let (fwd, up) = wheel_frame(&self.pos, i, self.steer);
+            let origin = self.pos[hub] + up * SUSPENSION_TOP;
+
+            let (h, n) = track.ground(origin.x, origin.z);
+            let surface = track.surface(origin.x, origin.z);
+            // Vibreur : bosses de 2 cm tous les 60 cm
+            let bump = if surface == Surface::Kerb { 0.01 + 0.01 * ((origin.x + origin.z) * 10.5).sin() } else { 0.0 };
+            let facing = up.dot(n);
+            let mut hit = (facing > 0.1).then(|| ((origin.y - h - bump) * n.y / facing, n));
+            for b in near {
+                if let Some(h) = b.ray(origin, -up) {
+                    if hit.is_none_or(|g| h.0 < g.0) {
+                        hit = Some(h);
+                    }
+                }
+            }
+            let reach = SUSPENSION_REST + WHEEL_RADIUS;
+            let (dist, normal) = hit.filter(|h| h.0 < reach).unwrap_or((reach, Vec3::Y));
+            let outward = up.cross(fwd) * if side == 2 { -0.12 } else { 0.12 };
+            self.wheels[i] = origin - up * (dist - WHEEL_RADIUS) + outward;
+            let compression = reach - dist;
+            if compression <= 0.0 {
+                continue;
+            }
+
+            let v = self.vel[hub];
+            let bump_stop = (compression - 0.25).max(0.0) * 200_000.0;
+            let load = (compression * 39_000.0 + bump_stop - v.dot(normal) * 3_500.0).max(0.0);
+            let long_dir = (fwd - normal * fwd.dot(normal)).normalize_or_zero();
+            let lat_dir = normal.cross(long_dir);
+            let (v_long, v_lat) = (v.dot(long_dir), v.dot(lat_dir));
+
+            let (friction, drag) = surface.tyre();
+            let grip = friction * spec.grip * load;
+            let tyre = if rear && key(HANDBRAKE) {
+                // Roue bloquée : elle glisse dans toutes les directions.
+                let slide = long_dir * v_long + lat_dir * v_lat;
+                -slide / slide.length().max(0.3) * grip * 0.7
+            } else {
+                let share = if rear { 1.0 - spec.front } else { spec.front };
+                let mut long = engine * share * 0.5 - v_long.clamp(-1.0, 1.0) * (80.0 + drag * load);
+                if braking {
+                    long -= (v_long / 0.3).clamp(-1.0, 1.0) * grip * 0.9;
+                }
+                let slip = v_lat / (v_long.abs() + 1.0) / 0.12;
+                (long_dir * long - lat_dir * slip.clamp(-1.0, 1.0) * grip).clamp_length_max(grip)
+            };
+            self.force[hub] += tyre + normal * load * 0.5;
+            self.force[strut] += normal * load * 0.5;
+        }
+    }
+
+    fn integrate(&mut self, track: &Track, near: &[Obb]) {
+        for i in 0..NODES {
+            let drag = self.vel[i] * self.vel[i].length() * (0.42 / NODES as f32);
+            let accel = (self.force[i] - drag) / self.mass[i] - Vec3::Y * GRAVITY;
+            self.vel[i] += accel * DT;
+            self.pos[i] += self.vel[i] * DT;
+            self.force[i] = Vec3::ZERO;
+            let (h, n) = track.ground(self.pos[i].x, self.pos[i].z);
+            if self.pos[i].y < h {
+                self.contact(i, n, (h - self.pos[i].y) * n.y);
+            }
+            for b in near {
+                if let Some((n, depth)) = b.penetration(self.pos[i]) {
+                    self.contact(i, n, depth);
+                }
+            }
+        }
+    }
+
+    /// Contact rigide : sort le nœud, annule la vitesse entrante, frotte.
+    fn contact(&mut self, i: usize, n: Vec3, depth: f32) {
+        self.pos[i] += n * depth;
+        let vn = self.vel[i].dot(n);
+        if vn < 0.0 {
+            let tangent = self.vel[i] - n * vn;
+            let slide = tangent.length().max(1e-6);
+            self.vel[i] = tangent * (1.0 - (-vn * 0.4 / slide).min(1.0));
+        }
+    }
+}
+
+pub fn center(p: &[Vec3]) -> Vec3 {
+    p[..NODES].iter().copied().sum::<Vec3>() / NODES as f32
+}
+
+pub fn forward(p: &[Vec3]) -> Vec3 {
+    (p[node(0, 0, 4)] + p[node(2, 0, 4)] - p[node(0, 0, 1)] - p[node(2, 0, 1)]).normalize_or_zero()
+}
+
+/// (avant, haut) d'une roue, pris sur les nœuds voisins : un châssis tordu fausse la géométrie.
+pub fn wheel_frame(p: &[Vec3], wheel: usize, steer: f32) -> (Vec3, Vec3) {
+    let (side, plane) = WHEELS[wheel];
+    let up = (p[node(side, 1, plane)] - p[node(side, 0, plane)]).normalize_or_zero();
+    let rail = p[node(side, 0, plane + 1)] - p[node(side, 0, plane - 1)];
+    let fwd = (rail - up * rail.dot(up)).normalize_or_zero();
+    let angle = if wheel < 2 { 0.0 } else { steer };
+    (fwd * angle.cos() + up.cross(fwd) * angle.sin(), up)
+}
+
+/// Nœuds de `a` dans les cellules de `b`, avec réaction égale et opposée.
+fn collide(a: &mut Car, b: &mut Car) {
+    for c in 0..6 {
+        let cell = b.cell(c);
+        let nodes = cell_nodes(c);
+        for i in 0..NODES {
+            let Some((n, depth)) = cell.penetration(a.pos[i]) else { continue };
+            let rel = a.vel[i] - nodes.iter().map(|&k| b.vel[k]).sum::<Vec3>() / 8.0;
+            let vn = rel.dot(n);
+            let push = depth * 800_000.0 + (-vn).max(0.0) * 6_000.0;
+            let tangent = rel - n * vn;
+            let f = n * push - tangent / tangent.length().max(0.5) * push * 0.3;
+            a.force[i] += f;
+            for k in nodes {
+                b.force[k] -= f / 8.0;
+            }
+        }
+    }
+}
+
+pub struct Sim {
+    pub track: &'static Track,
+    pub cars: Vec<Option<Car>>,
+}
+
+/// Obstacles à portée d'une voiture pendant un tick.
+fn near(track: &Track, at: Vec3) -> Vec<Obb> {
+    let close = |b: &&Obb| (b.center - at).length() < b.half[0].max(b.half[1]).max(b.half[2]) + 8.0;
+    track.boxes.iter().filter(close).copied().collect()
+}
+
+impl Sim {
+    /// Pose une voiture neuve ; la remonte tant qu'elle chevauche un obstacle.
+    fn spawn(&mut self, slot: usize, mut origin: Vec3, yaw: f32, look: Look) {
+        self.cars[slot] = None;
+        let mut solids = near(self.track, origin);
+        solids.extend(self.cars.iter().flatten().flat_map(|c| (0..6).map(|i| c.cell(i))));
+        let car = loop {
+            let car = Car::new(origin, yaw, look);
+            if !solids.iter().any(|b| car.pos.iter().any(|p| b.penetration(*p).is_some())) {
+                break car;
+            }
+            origin.y += 0.5;
+        };
+        self.cars[slot] = Some(car);
+    }
+
+    pub fn spawn_at_start(&mut self, slot: usize, look: Look) {
+        let (p, yaw) = self.track.grid.get(slot).copied().unwrap_or_default();
+        self.spawn(slot, p + Vec3::Y * 0.5, yaw, look);
+    }
+
+    /// Répare la voiture sur place et la remet à l'endroit.
+    pub fn reset(&mut self, slot: usize) {
+        if let Some(car) = &self.cars[slot] {
+            let (c, f) = (center(&car.pos), forward(&car.pos));
+            let floor = self.track.ground(c.x, c.z).0 + 0.5;
+            self.spawn(slot, vec3(c.x, c.y.max(floor), c.z), f.x.atan2(f.z), car.look);
+        }
+    }
+
+    pub fn tick(&mut self) {
+        let track = self.track;
+        let around: Vec<Vec<Obb>> =
+            self.cars.iter().map(|c| c.as_ref().map_or(vec![], |c| near(track, center(&c.pos)))).collect();
+        for _ in 0..SUBSTEPS {
+            for i in 0..self.cars.len() {
+                let (left, right) = self.cars.split_at_mut(i);
+                let Some(a) = &mut right[0] else { continue };
+                a.beam_forces();
+                a.wheel_forces(track, &around[i]);
+                for b in left.iter_mut().flatten() {
+                    if a.pos[0].distance_squared(b.pos[0]) < 100.0 {
+                        collide(a, b);
+                        collide(b, a);
+                    }
+                }
+            }
+            for (car, near) in self.cars.iter_mut().zip(&around) {
+                if let Some(car) = car {
+                    car.integrate(track, near);
+                }
+            }
+        }
+        let (hx, hz) = track.half();
+        for i in 0..self.cars.len() {
+            // Un NaN échoue aussi à la comparaison et déclenche la réapparition.
+            let lost = |c: &&Car| !c.pos.iter().all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 400.0);
+            if let Some(look) = self.cars[i].as_ref().filter(lost).map(|c| c.look) {
+                self.spawn_at_start(i, look);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::track::TRACK;
+
+    fn sim(world: Vec<Obb>, n: usize) -> Sim {
+        let mut s = Sim { track: Track::flat(world), cars: (0..n).map(|_| None).collect() };
+        for i in 0..n {
+            s.spawn(i, vec3(0.0, 0.5, i as f32 * 20.0), 0.0, Look::default());
+        }
+        s
+    }
+    fn run(s: &mut Sim, seconds: f32) {
+        for _ in 0..(seconds / TICK) as usize {
+            s.tick();
+        }
+    }
+    fn car(s: &mut Sim, i: usize) -> &mut Car {
+        s.cars[i].as_mut().unwrap()
+    }
+    /// Plus grande déformation permanente d'une poutre, en mètres.
+    fn damage(c: &Car) -> f32 {
+        c.beams.iter().map(|b| (b.rest - b.original).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn rests_then_drives_straight_brakes_and_reverses() {
+        let mut s = sim(vec![], 1);
+        run(&mut s, 3.0);
+        let c = car(&mut s, 0);
+        let height = c.pos[node(1, 0, 2)].y;
+        println!("repos: h={height} v={} dégâts={}", c.velocity(), damage(c));
+        assert!((0.25..0.45).contains(&height));
+        assert!(c.velocity().length() < 0.05 && damage(c) == 0.0);
+        c.keys = THROTTLE;
+        run(&mut s, 8.0);
+        let c = car(&mut s, 0);
+        println!("8 s plein gaz: v={} x={} dégâts={}", c.velocity(), center(&c.pos).x, damage(c));
+        assert!(c.velocity().z > 25.0 && center(&c.pos).x.abs() < 1.0 && damage(c) == 0.0);
+        c.keys = BRAKE;
+        run(&mut s, 8.0);
+        let v = car(&mut s, 0).velocity();
+        println!("frein puis recule: {v}");
+        assert!(v.z < -5.0);
+    }
+
+    #[test]
+    fn steers_left_without_rolling_over() {
+        let mut s = sim(vec![], 1);
+        car(&mut s, 0).vel = [Vec3::Z * 20.0; NODES];
+        car(&mut s, 0).keys = THROTTLE | LEFT;
+        run(&mut s, 1.0);
+        assert!(center(&car(&mut s, 0).pos).x > 0.5);
+        run(&mut s, 5.0);
+        let (_, up) = wheel_frame(&car(&mut s, 0).pos, 0, 0.0);
+        println!("virage: up={up} v={}", car(&mut s, 0).velocity().length());
+        assert!(up.y > 0.95);
+    }
+
+    #[test]
+    fn wall_crash_bends_permanently_and_reset_repairs() {
+        let wall = Obb::new(vec3(0.0, 2.0, 10.0), vec3(20.0, 4.0, 2.0), Mat3::IDENTITY);
+        let mut s = sim(vec![wall], 1);
+        car(&mut s, 0).vel = [Vec3::Z * 20.0; NODES];
+        run(&mut s, 2.0);
+        let c = car(&mut s, 0);
+        let length = c.pos[node(1, 0, 5)].distance(c.pos[node(1, 0, 0)]);
+        println!("mur à 72 km/h: longueur {length} (4.2) dégâts {} v={}", damage(c), c.velocity());
+        assert!((2.2..4.0).contains(&length));
+        assert!(c.pos.iter().all(|p| p.is_finite() && p.z < 9.01));
+        s.reset(0);
+        assert_eq!(damage(car(&mut s, 0)), 0.0);
+    }
+
+    #[test]
+    fn rear_end_crash_shares_momentum() {
+        let mut s = sim(vec![], 2);
+        car(&mut s, 0).vel = [Vec3::Z * 25.0; NODES];
+        run(&mut s, 1.1);
+        let (a, b) = (car(&mut s, 0).velocity().z, car(&mut s, 1).velocity().z);
+        println!("choc arrière: {a} / {b}, dégâts {} {}", damage(car(&mut s, 0)), damage(car(&mut s, 1)));
+        assert!(b > 7.0 && a < 17.0 && (a + b - 25.0).abs() < 4.0);
+        assert!(damage(car(&mut s, 0)) > 0.02 && damage(car(&mut s, 1)) > 0.02);
+        assert!(center(&car(&mut s, 0).pos).z < center(&car(&mut s, 1).pos).z);
+    }
+
+    #[test]
+    fn every_car_launches_cleanly_on_magny_cours() {
+        for model in 0..SPECS.len() as u8 {
+            let mut s = Sim { track: &TRACK, cars: vec![None] };
+            s.spawn_at_start(0, Look { model, ..Default::default() });
+            run(&mut s, 2.0);
+            car(&mut s, 0).keys = THROTTLE;
+            run(&mut s, 5.0);
+            let c = car(&mut s, 0);
+            let p = center(&c.pos);
+            println!("{}: v={} sol={:?} dégâts={}", SPECS[model as usize].name, c.velocity().length(), TRACK.surface(p.x, p.z), damage(c));
+            assert!(c.velocity().length() > 20.0 && damage(c) == 0.0);
+            assert_eq!(TRACK.surface(p.x, p.z), Surface::Asphalt);
+        }
+    }
+
+    /// Un pilote automatique prudent boucle le tour : tracé continu, sans obstacle ni piège.
+    #[test]
+    fn autopilot_completes_a_clean_lap() {
+        let line = TRACK.centerline();
+        let mut s = Sim { track: &TRACK, cars: vec![None] };
+        s.spawn_at_start(0, Look::default());
+        let nearest = |p: Vec3| {
+            let d = |q: &Vec3| vec3(q.x - p.x, 0.0, q.z - p.z).length_squared();
+            (0..line.len()).min_by(|a, b| d(&line[*a]).total_cmp(&d(&line[*b]))).unwrap()
+        };
+        let at = |i: usize| line[i % line.len()];
+        let (mut travelled, mut last, mut off, mut ticks) = (0i32, nearest(center(&car(&mut s, 0).pos)), 0, 0);
+        while travelled < line.len() as i32 && ticks < 60 * 300 {
+            let c = car(&mut s, 0);
+            let (p, f, v) = (center(&c.pos), forward(&c.pos), c.velocity().length());
+            let i = nearest(p);
+            travelled += (i as i32 - last as i32 + line.len() as i32 / 2).rem_euclid(line.len() as i32) - line.len() as i32 / 2;
+            last = i;
+            // Virage le plus serré sur la distance de freinage
+            let turn = |k: usize| (at(k + 36) - at(k + 18)).normalize().angle_between((at(k + 18) - at(k)).normalize()) / 18.0;
+            let limit = (0..(40.0 + v * v / 12.0) as usize).step_by(4).map(|k| (5.0 / turn(i + line.len() - 24 + k).max(1e-3) + (k as f32 - 24.0).max(0.0) * 8.0).sqrt());
+            let limit = limit.fold(45.0, f32::min);
+            let to = at(i + 6 + (v * 0.45) as usize) - p.with_y(0.0);
+            let side = f.z * to.x - f.x * to.z;
+            let wanted = (side / to.length_squared().max(1.0) * 5.8).clamp(-0.6, 0.6);
+            c.keys = if v < limit { THROTTLE } else if v > limit + 1.5 { BRAKE } else { 0 }
+                | if wanted > c.steer + 0.01 { LEFT } else if wanted < c.steer - 0.01 { RIGHT } else { 0 };
+            off += matches!(TRACK.surface(p.x, p.z), Surface::Grass | Surface::Gravel) as i32;
+            s.tick();
+            ticks += 1;
+        }
+        let c = car(&mut s, 0);
+        println!("tour: {travelled} m en {:.1} s, hors piste {off} ticks, dégâts {}", ticks as f32 * TICK, damage(c));
+        assert!(travelled >= line.len() as i32, "bloqué à {}", center(&c.pos));
+        assert!(off < 60 && damage(c) < 0.01);
+    }
+
+    #[test]
+    fn slides_along_a_jointed_rail_without_snagging() {
+        // Rail en 20 tronçons, abordé à 15 degrés et 90 km/h
+        let rail = (0..20).map(|i| Obb::new(vec3(3.0, 0.5, i as f32 * 4.0), vec3(0.3, 2.0, 4.0), Mat3::IDENTITY));
+        let mut s = sim(rail.collect(), 1);
+        car(&mut s, 0).vel = [vec3(6.5, 0.0, 24.0); NODES];
+        run(&mut s, 1.5);
+        let c = car(&mut s, 0);
+        println!("rail: v={} x={} dégâts={}", c.velocity(), center(&c.pos).x, damage(c));
+        assert!(c.velocity().z > 10.0 && c.pos.iter().all(|p| p.x < 3.2));
+    }
+
+    #[test]
+    fn gravel_slows_more_than_asphalt() {
+        assert!(Surface::Gravel.tyre().0 < Surface::Asphalt.tyre().0 && Surface::Gravel.tyre().1 > 0.0);
+        let (gear, rpm) = gear_rpm(0.0);
+        assert_eq!((gear, rpm), (0, 950.0));
+        assert!(gear_rpm(100.0) == (5, REDLINE) && gear_rpm(-5.0).1 > 950.0);
+    }
+}

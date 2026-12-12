@@ -1,0 +1,15 @@
+[package]
+name = "minibeam"
+version = "0.4.0"
+edition = "2021"
+default-run = "minibeam"
+
+[dependencies]
+macroquad = { version = "0.4", default-features = false }
+kira = { version = "0.12", default-features = false, features = ["cpal", "ogg", "vorbis"] }
+# Active le décodage JPEG dans Image::from_file_with_format de macroquad.
+image = { version = "0.24", default-features = false, features = ["jpeg"] }
+
+# La physique tourne à 2000 Hz : inutilisable sans optimisation.
+[profile.dev]
+opt-level = 3

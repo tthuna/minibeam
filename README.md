@@ -8,6 +8,12 @@ Si Windows affiche « Windows a protégé votre ordinateur » : Informations com
 
 Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte choisit « Jouer », les autres « Rejoindre un ami » avec son adresse IP (Radmin VPN, port UDP 7777).
 
+## Développement
+
+Il faut [Rust](https://rustup.rs). `cargo run` lance le jeu, `cargo run --bin launcher` le lanceur, `cargo test` les tests.
+
+Les scripts de `tools/` fabriquent circuit, textures, voitures (Blender 5.2) et sons ; leurs résultats sont déjà dans `assets/`.
+
 ## Crédits
 
 Tracé : © contributeurs OpenStreetMap (ODbL). Relief : IGN RGE ALTI (Licence Ouverte). Textures et ciel : Poly Haven (CC0). Police : Barlow Condensed (OFL). Sons : ElevenLabs.
