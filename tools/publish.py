@@ -27,12 +27,15 @@ def main():
         sys.exit(f"{version} déjà publiée : augmente version dans Cargo.toml")
     run("cargo", "test")
     # Les messages de panique contiennent les chemins des sources, donc le nom d'utilisateur Windows.
-    run("cargo", "build", "--release", RUSTFLAGS=f"--remap-path-prefix={Path.home()}=~")
+    # RUSTFLAGS remplace .cargo/config.toml : crt-static est à répéter, sinon il manque VCRUNTIME140.dll chez les joueurs.
+    run("cargo", "build", "--release", RUSTFLAGS=f"-C target-feature=+crt-static --remap-path-prefix={Path.home()}=~")
     out = ROOT / "target/publish"
     out.mkdir(parents=True, exist_ok=True)
     game, launcher = out / "MiniBeam.exe", out / "MiniBeam-Launcher.exe"
     shutil.copy(ROOT / "target/release/minibeam.exe", game)
     shutil.copy(ROOT / "target/release/launcher.exe", launcher)
+    if any(b"VCRUNTIME140" in exe.read_bytes().upper() for exe in (game, launcher)):
+        sys.exit("exe dépendant de vcredist : publication annulée")
     private = [str(Path.home()).encode()] + [w.split("=", 1)[1].strip("\"' ").encode() for w in (ROOT / ".env").read_text("utf8").splitlines() if "=" in w]
     for exe in (game, launcher):
         if any(p and p in exe.read_bytes() for p in private):
