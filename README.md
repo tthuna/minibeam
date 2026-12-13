@@ -10,7 +10,7 @@ Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte cho
 
 ## Commandes
 
-Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `F` pour les phares, `C` pour changer de vue (poursuite, capot, devant la grille), `Échap` pour le menu.
+Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `F` pour les phares, `C` pour changer de vue (poursuite, capot, devant la grille), `Échap` pour la pause : reprendre, régler les options ou revenir au menu. Seul, la partie s'arrête ; à plusieurs, elle continue.
 
 Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte un rapport et `A` rétrograde ; la marche arrière reste sur la touche de frein, à l'arrêt.
 
@@ -18,6 +18,7 @@ On y choisit aussi :
 
 - **Physique** : réaliste (pneus progressifs, frein moteur, volant qui contre-braque de lui-même dans une glissade) ou classique, celle des premières versions, qui part vite en dérapage. Chaque joueur a la sienne.
 - **Aide au redressement** (physique réaliste) : à 100 %, le volant contre-braque de lui-même et rattrape les glissades ; plus bas, la voiture glisse davantage et c'est au joueur de contre-braquer. Frein à main tiré, l'aide se coupe, pour lancer un drift.
+- **Adhérence** : de 50 à 150 %, dans les deux physiques.
 - **Rétroviseur** : affiché en haut de l'écran, ou masqué.
 - **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar.
 - **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.

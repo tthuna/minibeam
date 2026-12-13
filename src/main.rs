@@ -215,7 +215,7 @@ fn one_shots(audio: &mut Audio, car: &mut Replay, model: u8, was_throttle: bool,
     }
 }
 
-/// Une partie, jusqu'à Échap.
+/// Une partie, jusqu'au retour au menu.
 async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     let socket = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.set_nonblocking(true).map(|_| s));
     let socket = socket.map_err(|e| format!("Réseau indisponible : {e}"))?;
@@ -230,23 +230,40 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     let (mut lights, mut night) = (false, None);
     let mut changed = f64::MIN; // dernier changement de vue
 
-    while !is_key_pressed(KeyCode::Escape) {
-        let dt = get_frame_time().min(0.1);
-        let keys = read_keys(&app.controls) | app.prefs.bits();
-        if app.controls.next_view() {
+    let mut pause: Option<menu::PauseMenu> = None;
+    #[cfg(debug_assertions)]
+    if dev::page().starts_with("pause") {
+        pause = Some(menu::PauseMenu::new());
+    }
+    // Seul sur son propre hôte, le joueur en pause arrête aussi le temps.
+    let mut frozen = false;
+
+    loop {
+        let dt = if frozen { 0.0 } else { get_frame_time().min(0.1) };
+        // En pause, les touches servent au menu : la voiture roule sur son élan.
+        let driving = pause.is_none();
+        let keys = if driving { read_keys(&app.controls) } else { 0 } | app.prefs.bits();
+        if driving && app.controls.next_view() {
             app.prefs.view = (app.prefs.view + 1) % hud::VIEWS.len() as u8;
             menu::save_prefs(&app.prefs);
             changed = get_time();
         }
         if app.controls.manual {
             // Une voiture réparée repart arrêtée, donc en première.
-            gear = if keys & RESET != 0 { 1 } else { shift(gear, app.controls.shift(), replays[me].speed) };
+            gear = match gear {
+                _ if keys & RESET != 0 => 1,
+                0 => replays[me].engaged + 1, // boîte manuelle choisie en pleine partie
+                _ if driving => shift(gear, app.controls.shift(), replays[me].speed),
+                _ => gear,
+            };
+        } else {
+            gear = 0;
         }
-        if app.controls.toggle_lights() {
+        if driving && app.controls.toggle_lights() {
             lights = !lights;
             app.audio.play(Sound::Click, 0.6);
         }
-        net::send_keys(&socket, host, keys, net::Setup { gear, lights, realistic: app.prefs.realistic, assist: app.prefs.assist }, app.look);
+        net::send_keys(&socket, host, keys, net::Setup { gear, lights, realistic: app.prefs.realistic, assist: app.prefs.assist, grip: app.prefs.grip }, app.look);
         net::receive(&socket, |data, from| {
             let Some(s) = net::decode(data).filter(|_| from == host) else { return };
             // L'hôte a redémarré : ses ticks repartent de zéro.
@@ -339,7 +356,11 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             let mirror = Some(mirror).filter(|_| app.prefs.mirror);
             app.renderer.draw(&Scene { garage: false, night: night == Some(true), eye, target, fov, cars: &cars, sprites: &sprites, hidden: None, mirror });
             let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
-            app.audio.update(&sounds, &Listener { me, ear: eye, right, speed, gravel: gravel.min(1.0) }, dt);
+            if frozen {
+                app.audio.update(&[], &Listener { me, ear: eye, right, speed: 0.0, gravel: 0.0 }, dt);
+            } else {
+                app.audio.update(&sounds, &Listener { me, ear: eye, right, speed, gravel: gravel.min(1.0) }, dt);
+            }
         } else {
             clear_background(Color::new(0.05, 0.07, 0.11, 1.0));
         }
@@ -368,7 +389,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
         if cars.len() > 1 {
             ui.text(&ui.medium, &format!("{} joueurs", cars.len()), (26.0, 40.0), 24.0, 0.0, WHITE);
         }
-        if get_time() - started < 12.0 {
+        if get_time() - started < 12.0 && pause.is_none() {
             let help = app.controls.help();
             let width = |line: &String| measure_text(line, Some(&ui.medium), (20.0 * k).round().max(1.0) as u16, 1.0).width;
             let (w, h) = (help.iter().map(width).fold(0.0, f32::max) + 24.0 * k, 10.0 + 26.0 * help.len() as f32);
@@ -381,10 +402,23 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             let text = format!("Pas de réponse de {host} : vérifie l'IP et le pare-feu de l'hôte (UDP {})", net::PORT);
             ui.text(&ui.medium, &text, (26.0, 220.0), 24.0, 0.0, Color::new(1.0, 0.4, 0.35, 1.0));
         }
+        let alone = host.ip().is_loopback() && cars.len() <= 1;
+        if let Some(menu) = &mut pause {
+            match menu.run(app, alone) {
+                menu::Pause::Stay => {}
+                menu::Pause::Resume => pause = None,
+                menu::Pause::Leave => break,
+            }
+        } else if is_key_pressed(KeyCode::Escape) {
+            pause = Some(menu::PauseMenu::new());
+        }
+        frozen = pause.is_some() && alone;
+        net::HOST_PAUSE.store(frozen, std::sync::atomic::Ordering::Relaxed);
         #[cfg(debug_assertions)]
         dev::shot();
         next_frame().await
     }
+    net::HOST_PAUSE.store(false, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 

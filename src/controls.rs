@@ -193,7 +193,7 @@ impl Controls {
     pub fn help(&self) -> Vec<String> {
         let n = |i: usize| self.name(i);
         let mut lines = vec![format!(
-            "{} {} {} {} : conduire    {} : frein à main    {} : réparer    {} : changer de vue    {} : phares    Échap : menu",
+            "{} {} {} {} : conduire    {} : frein à main    {} : réparer    {} : changer de vue    {} : phares    Échap : pause",
             n(0), n(2), n(1), n(3), n(4), n(5), n(VIEW), n(LIGHTS)
         )];
         if self.manual {

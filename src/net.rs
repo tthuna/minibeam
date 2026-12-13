@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MB9";
+const MAGIC: &[u8; 3] = b"MBA";
 /// Bit ajouté au rapport quand les phares sont allumés, et au circuit quand il fait nuit.
 const LIT: u8 = 128;
 /// Bit ajouté au rapport en conduite réaliste.
@@ -24,6 +24,8 @@ const SNAPSHOT_LEN: usize = HEADER + 12 + POINTS * 6;
 /// Circuit de la partie hébergée ici ; le changer remet tout le monde au départ.
 pub static HOST_MAP: AtomicU8 = AtomicU8::new(0);
 pub static HOST_NIGHT: AtomicBool = AtomicBool::new(false);
+/// Pause demandée par l'hôte ; sans effet dès qu'un autre joueur est là.
+pub static HOST_PAUSE: AtomicBool = AtomicBool::new(false);
 
 pub struct Snapshot {
     /// Voiture du joueur qui reçoit ce paquet.
@@ -117,12 +119,14 @@ pub struct Setup {
     pub realistic: bool,
     /// Aide au redressement, de 0 à 10.
     pub assist: u8,
+    /// Adhérence, voir Prefs::grip.
+    pub grip: u8,
 }
 
 pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, setup: Setup, look: Look) {
     let gear = setup.gear | setup.lights as u8 * LIT | setup.realistic as u8 * REAL;
     // Une perte est sans effet : l'état complet repart à l'image suivante.
-    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear, setup.assist, look.model, look.paint, look.wheels], host);
+    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear, setup.assist, setup.grip, look.model, look.paint, look.wheels], host);
 }
 
 /// Vide la file de réception d'un socket non bloquant.
@@ -166,7 +170,7 @@ fn serve(socket: UdpSocket) {
             }
         }
         receive(&socket, |data, from| {
-            let Some(&[keys, gear, assist, ref rest @ ..]) = data.strip_prefix(MAGIC) else { return };
+            let Some(&[keys, gear, assist, grip, ref rest @ ..]) = data.strip_prefix(MAGIC) else { return };
             let Some(look) = look(rest) else { return };
             let known = clients.iter().position(|c| c.is_some_and(|c| c.0 == from));
             let Some(slot) = known.or_else(|| clients.iter().position(|c| c.is_none())) else { return };
@@ -183,6 +187,7 @@ fn serve(socket: UdpSocket) {
                 car.gear = (gear & !(LIT | REAL)).min(GEARS);
                 car.realistic = gear & REAL != 0;
                 car.assist = assist.min(10) as f32 / 10.0;
+                car.grip = 0.5 + grip.min(20) as f32 * 0.05;
                 car.lights = gear & LIT != 0;
             }
         });
@@ -193,8 +198,11 @@ fn serve(socket: UdpSocket) {
             }
         }
 
-        sim.tick();
-        tick += 1;
+        // En pause, le même instant est renvoyé : le joueur sait que l'hôte répond toujours.
+        if !HOST_PAUSE.load(Ordering::Relaxed) || clients.iter().flatten().count() > 1 {
+            sim.tick();
+            tick += 1;
+        }
         let place = map | HOST_NIGHT.load(Ordering::Relaxed) as u8 * LIT;
         for (you, client) in clients.iter().enumerate() {
             let Some((addr, _)) = client else { continue };
@@ -233,7 +241,7 @@ mod tests {
         sockets[0].send_to(b"n'importe quoi", host).unwrap();
         let mut last: [[Option<Snapshot>; 2]; 2] = Default::default();
         for _ in 0..180 {
-            send_keys(&sockets[0], host, THROTTLE, Setup { gear: 2, lights: true, realistic: true, assist: 10 }, Look { model: 2, paint: 3, wheels: 1 });
+            send_keys(&sockets[0], host, THROTTLE, Setup { gear: 2, lights: true, realistic: true, assist: 10, grip: 10 }, Look { model: 2, paint: 3, wheels: 1 });
             send_keys(&sockets[1], host, 0, Setup::default(), Look::default());
             for (s, seen) in sockets.iter().zip(&mut last) {
                 receive(s, |d, _| {
@@ -269,5 +277,21 @@ mod tests {
         let s = latest.unwrap();
         assert_eq!((s.map, s.night), (1, true));
         assert!(crate::physics::center(&s.points).distance(TOUGE.grid[s.you].0) < 1.5);
+
+        // L'autre joueur parti, la pause fige la partie, puis elle reprend.
+        let ticks_in = |pause: bool, rounds: u32| {
+            HOST_PAUSE.store(pause, Ordering::Relaxed);
+            let mut seen = Vec::new();
+            for _ in 0..rounds {
+                send_keys(&sockets[1], host, 0, Setup::default(), Look::default());
+                receive(&sockets[1], |d, _| seen.extend(decode(d).map(|s| s.tick)));
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            (seen[seen.len() / 2], *seen.last().unwrap())
+        };
+        ticks_in(false, 130);
+        let (a, b) = ticks_in(true, 40);
+        assert_eq!(a, b);
+        assert!(ticks_in(false, 40).1 > b + 20);
     }
 }

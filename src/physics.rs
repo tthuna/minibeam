@@ -214,6 +214,8 @@ pub struct Car {
     pub realistic: bool,
     /// Aide au redressement en conduite réaliste, de 0 à 1.
     pub assist: f32,
+    /// Adhérence voulue par le joueur, 1 pour la normale.
+    pub grip: f32,
     /// Glissade lancée au frein à main : l'aide reste en retrait jusqu'à ce que la voiture soit droite.
     drifting: bool,
     pub look: Look,
@@ -304,6 +306,7 @@ impl Car {
             shifting: 0.0,
             realistic: false,
             assist: 1.0,
+            grip: 1.0,
             drifting: false,
             look,
             lights: false,
@@ -534,7 +537,7 @@ impl Car {
             let (v_long, v_lat) = (v.dot(long_dir), v.dot(lat_dir));
 
             let (friction, drag) = surface.tyre();
-            let mut grip = friction * spec.grip * load;
+            let mut grip = friction * spec.grip * self.grip * load;
             if self.realistic {
                 // Pneus de route, l'arrière un peu plus large ; chargé, un pneu tient un peu moins bien qu'à proportion.
                 grip *= if rear { 0.95 } else { 0.87 } * (1.0 - 0.05 * (load / 3_100.0 - 1.0)).clamp(0.85, 1.05);
@@ -1101,6 +1104,26 @@ mod tests {
                 // Avec l'aide, contre-braquer rattrape toujours la voiture.
                 assert!(assist == 0.0 || run.3 < 85.0);
             }
+        }
+    }
+
+    #[test]
+    fn grip_setting_changes_cornering_and_braking() {
+        for realistic in [false, true] {
+            let run_with = |grip: f32, keys: u8| {
+                let mut s = sim(vec![], 1);
+                run(&mut s, 1.0);
+                let c = car(&mut s, 0);
+                (c.vel, c.realistic, c.grip, c.keys) = ([Vec3::Z * 30.0; NODES], realistic, grip, keys);
+                run(&mut s, 1.2);
+                let c = car(&mut s, 0);
+                let (_, up) = wheel_frame(&c.pos, 0, 0.0);
+                assert!(up.y > 0.95, "se retourne à {grip}");
+                (c.velocity().x.atan2(c.velocity().z).to_degrees(), c.velocity().length())
+            };
+            let [low, normal, high] = [0.5, 1.0, 1.5].map(|g| (run_with(g, LEFT).0, run_with(g, BRAKE).1));
+            println!("réaliste {realistic}, adhérence 50/100/150 % : {low:.1?} {normal:.1?} {high:.1?} (degrés tournés, m/s après freinage)");
+            assert!(low.0 < normal.0 && normal.0 < high.0 && low.1 > normal.1 && normal.1 > high.1);
         }
     }
 

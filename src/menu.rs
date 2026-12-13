@@ -80,7 +80,8 @@ const FULLSCREEN: usize = VOLUMES.len();
 const GEARBOX: usize = FULLSCREEN + 1;
 const PHYSICS: usize = GEARBOX + 1;
 const ASSIST: usize = PHYSICS + 1;
-const TCS: usize = ASSIST + 1;
+const GRIP: usize = ASSIST + 1;
+const TCS: usize = GRIP + 1;
 const ABS: usize = TCS + 1;
 const GAUGE: usize = ABS + 1;
 const VIEW: usize = GAUGE + 1;
@@ -102,15 +103,26 @@ impl App {
         }
     }
 
-    /// Règle un curseur de la page Options, de 0 à 10.
-    fn slide(&mut self, row: usize, value: u8) {
-        if row == ASSIST {
-            if self.prefs.assist != value {
-                self.prefs.assist = value;
+    /// Position d'un curseur de la page Options, de 0 à 1 ; None pour les autres lignes.
+    fn level(&self, row: usize) -> Option<f32> {
+        match row {
+            ASSIST => self.prefs.realistic.then(|| self.prefs.assist as f32 / 10.0),
+            GRIP => Some(self.prefs.grip as f32 / 20.0),
+            _ => self.audio.volumes.get(row).map(|v| *v as f32 / 10.0),
+        }
+    }
+
+    /// Place un curseur de la page Options.
+    fn slide(&mut self, row: usize, level: f32) {
+        let steps = |n: f32| (level * n).round() as u8;
+        if row == ASSIST || row == GRIP {
+            let before = self.prefs;
+            if row == ASSIST { self.prefs.assist = steps(10.0) } else { self.prefs.grip = steps(20.0) }
+            if self.prefs != before {
                 save_prefs(&self.prefs);
             }
-        } else if self.audio.volumes[row] != value {
-            self.audio.volumes[row] = value;
+        } else if self.audio.volumes[row] != steps(10.0) {
+            self.audio.volumes[row] = steps(10.0);
             self.audio.preview(row);
             self.save_settings();
         }
@@ -129,6 +141,7 @@ impl App {
             match row {
                 PHYSICS => self.prefs.realistic = !self.prefs.realistic,
                 ASSIST => self.prefs.assist = (self.prefs.assist as i32 + step).clamp(0, 10) as u8,
+                GRIP => self.prefs.grip = (self.prefs.grip as i32 + step).clamp(0, 20) as u8,
                 MIRROR => self.prefs.mirror = !self.prefs.mirror,
                 TCS => self.prefs.tcs = !self.prefs.tcs,
                 ABS => self.prefs.abs = !self.prefs.abs,
@@ -194,22 +207,28 @@ enum Page {
     Join,
     Garage,
     Settings,
-    Keys,
 }
 
-/// Début et longueur des curseurs, en unités d'interface.
-const SLIDER: (f32, f32) = (238.0, 130.0);
+type Labels = Vec<(String, Option<String>)>;
+
+fn plain(s: &str) -> (String, Option<String>) {
+    (s.to_string(), None)
+}
+
+/// Début et longueur des curseurs dans une ligne, en unités d'interface.
+const SLIDER: (f32, f32) = (188.0, 130.0);
 
 /// Lignes de la page et action de la souris : (ligne survolée, clic, sens du clic sur une flèche).
-fn rows(ui: &Ui, labels: &[(String, Option<String>)], selected: usize, top: f32) -> Option<(usize, bool, i32)> {
+/// `level` : position du curseur d'une ligne, si elle en a un ; `corner` : coin de la première ligne.
+fn rows(ui: &Ui, labels: &Labels, level: impl Fn(usize) -> Option<f32>, selected: usize, corner: (f32, f32)) -> Option<(usize, bool, i32)> {
     let k = Ui::scale();
     let (mx, my) = mouse_position();
     let mut hit = None;
     // Les longues listes se resserrent pour rester au-dessus du bas du panneau.
-    let pitch = (440.0 / labels.len() as f32).min(62.0);
+    let pitch = (if labels.len() > 12 { 456.0 } else { 440.0 } / labels.len() as f32).min(62.0);
     let compact = pitch < 50.0;
     for (i, (label, value)) in labels.iter().enumerate() {
-        let (x, y, w, h) = (50.0, top + i as f32 * pitch, 400.0, pitch * 52.0 / 62.0);
+        let (x, y, w, h) = (corner.0, corner.1 + i as f32 * pitch, 400.0, pitch * 52.0 / 62.0);
         let fit = h / 52.0;
         let on = i == selected;
         let fill = if on { YELLOW } else { Color::new(1.0, 1.0, 1.0, 0.07) };
@@ -218,11 +237,9 @@ fn rows(ui: &Ui, labels: &[(String, Option<String>)], selected: usize, top: f32)
         if let Some(value) = value.as_ref().filter(|_| compact) {
             ui.text(&ui.medium, label, (x + 16.0, y + h * 0.69), 20.0, 0.0, if on { ink } else { DIM });
             ui.text(&ui.bold, value, (x + w - 16.0, y + h * 0.69), 22.0, 1.0, ink);
-            // Pourcentage : un curseur, à glisser à la souris
-            let level = if value == "Muet" { Some(0.0) } else { value.strip_suffix(" %").and_then(|v| v.parse::<f32>().ok()) };
-            if let Some(level) = level {
-                let (sx, sw, sy) = (SLIDER.0, SLIDER.1, y + h / 2.0);
-                let knob = sx + sw * level / 100.0;
+            if let Some(level) = level(i) {
+                let (sx, sw, sy) = (x + SLIDER.0, SLIDER.1, y + h / 2.0);
+                let knob = sx + sw * level;
                 draw_rectangle(sx * k, (sy - 2.0) * k, sw * k, 4.0 * k, Color { a: 0.3, ..ink });
                 draw_rectangle(sx * k, (sy - 2.0) * k, (knob - sx) * k, 4.0 * k, if on { ink } else { YELLOW });
                 draw_circle(knob * k, sy * k, 7.0 * k, ink);
@@ -251,13 +268,220 @@ fn stat(ui: &Ui, y: f32, label: &str, value: &str, level: f32) {
     draw_rectangle(50.0 * k, (y + 8.0) * k, 400.0 * level.clamp(0.0, 1.0) * k, 5.0 * k, YELLOW);
 }
 
+/// Ligne choisie d'une liste, à la souris ou au clavier.
+struct Cursor {
+    selected: usize,
+    mouse: Vec2,
+    /// Curseur tenu à la souris.
+    grabbed: Option<usize>,
+}
+
+/// Action du joueur sur la ligne choisie.
+struct Input {
+    enter: bool,
+    /// Sens du changement demandé : -1, 0 ou 1.
+    step: i32,
+}
+
+impl Cursor {
+    fn new(selected: usize) -> Self {
+        Cursor { selected, mouse: mouse_position().into(), grabbed: None }
+    }
+
+    /// Dessine la liste et lit les commandes ; les curseurs de la page Options suivent la souris.
+    fn run(&mut self, app: &mut App, labels: &Labels, sliders: bool, corner: (f32, f32)) -> Input {
+        let level = |row: usize| app.level(row).filter(|_| sliders);
+        let hit = rows(&app.ui, labels, level, self.selected, corner);
+        let mouse: Vec2 = mouse_position().into();
+        let at = (mouse.x / Ui::scale() - corner.0 - SLIDER.0) / SLIDER.1;
+        // Le bouton de la ligne doit être enfoncé sur le curseur ; celui-ci suit ensuite jusqu'au relâchement.
+        if let Some((row, true, _)) = hit.filter(|h| level(h.0).is_some() && (-0.1..1.1).contains(&at)) {
+            self.grabbed = Some(row);
+        }
+        if !is_mouse_button_down(MouseButton::Left) {
+            self.grabbed = None;
+        }
+        let before = self.selected;
+        if let Some((row, ..)) = hit.filter(|_| mouse != self.mouse) {
+            self.selected = row;
+        }
+        self.mouse = mouse;
+        let down = is_key_pressed(KeyCode::Down) as usize;
+        let up = is_key_pressed(KeyCode::Up) as usize * (labels.len() - 1);
+        self.selected = (self.selected + down + up) % labels.len();
+        if let Some(row) = self.grabbed {
+            self.selected = row;
+            app.slide(row, at.clamp(0.0, 1.0));
+        }
+        if self.selected != before {
+            app.audio.play(Sound::Click, 0.25);
+        }
+        let clicked = hit.filter(|h| h.1 && self.grabbed.is_none());
+        if let Some((row, ..)) = clicked {
+            self.selected = row;
+        }
+        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) || clicked.is_some();
+        let keys = is_key_pressed(KeyCode::Right) as i32 - is_key_pressed(KeyCode::Left) as i32;
+        Input { enter, step: if keys != 0 { keys } else { clicked.map_or(enter as i32, |c| c.2) } }
+    }
+}
+
+/// Page Options et sa page Touches, communes au menu principal et à la pause.
+struct Options {
+    cursor: Cursor,
+    /// Page Touches ouverte.
+    keys: bool,
+    /// Action dont on attend la nouvelle touche.
+    waiting: Option<usize>,
+}
+
+impl Options {
+    fn new() -> Self {
+        Options { cursor: Cursor::new(0), keys: false, waiting: None }
+    }
+
+    fn labels(&self, app: &App) -> Labels {
+        if self.keys {
+            let key = |i: usize| if self.waiting == Some(i) { "Appuie sur une touche..." } else { app.controls.name(i) };
+            let mut l: Vec<_> = ACTIONS.iter().enumerate().map(|(i, a)| (a.0.to_string(), Some(key(i).to_string()))).collect();
+            l.extend([plain("Touches par défaut"), plain("Retour")]);
+            l
+        } else {
+            let volume = |(name, v): (&&str, &u8)| (name.to_string(), Some(if *v == 0 { "Muet".into() } else { format!("{} %", v * 10) }));
+            let mut l: Vec<_> = VOLUMES.iter().zip(&app.audio.volumes).map(volume).collect();
+            l.extend([
+                ("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())),
+                ("Boîte de vitesses".into(), Some(if app.controls.manual { "Manuelle" } else { "Automatique" }.into())),
+                ("Physique".into(), Some(if app.prefs.realistic { "Réaliste" } else { "Classique" }.into())),
+                ("Aide au redressement".into(), Some(if app.prefs.realistic { format!("{} %", app.prefs.assist * 10) } else { "Sans effet".into() })),
+                ("Adhérence".into(), Some(format!("{} %", app.prefs.grip as u32 * 5 + 50))),
+                ("Antipatinage (TCS)".into(), Some(if app.prefs.tcs { "Activé" } else { "Coupé" }.into())),
+                ("Antiblocage (ABS)".into(), Some(if app.prefs.abs { "Activé" } else { "Coupé" }.into())),
+                ("Compteurs".into(), Some(GAUGES[app.prefs.gauge as usize].into())),
+                ("Vue".into(), Some(VIEWS[app.prefs.view as usize].into())),
+                ("Rétroviseur".into(), Some(if app.prefs.mirror { "Affiché" } else { "Masqué" }.into())),
+                plain("Touches"),
+                plain("Retour"),
+            ]);
+            l
+        }
+    }
+
+    /// Dessine la page et applique les commandes ; vrai quand le joueur en sort.
+    fn run(&mut self, app: &mut App) -> bool {
+        let (labels, corner) = (self.labels(app), (50.0, 170.0));
+        if self.keys {
+            let hint = if self.waiting.is_some() { "Échap : annuler" } else { "Entrée ou clic pour changer une touche" };
+            app.ui.text(&app.ui.medium, hint, (50.0, 640.0), 19.0, 0.0, YELLOW);
+        }
+        if let Some(action) = self.waiting {
+            rows(&app.ui, &labels, |_| None, self.cursor.selected, corner);
+            // La touche choisie ne doit pas agir aussi sur le menu.
+            let cancel = is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Left);
+            let assigned = !cancel && get_last_key_pressed().is_some_and(|key| app.controls.assign(action, key));
+            if assigned {
+                app.save_settings();
+                app.audio.play(Sound::Ratchet, 0.5);
+            }
+            if cancel || assigned {
+                self.waiting = None;
+            }
+            return false;
+        }
+        let input = self.cursor.run(app, &labels, !self.keys, corner);
+        let row = self.cursor.selected;
+        let mut back = is_key_pressed(KeyCode::Escape);
+        if !self.keys && row < KEYS {
+            if input.step != 0 {
+                app.set(row, input.step);
+            }
+        } else if input.enter {
+            app.audio.play(Sound::Click, 0.6);
+            match (self.keys, row) {
+                (false, KEYS) => (self.keys, self.cursor.selected) = (true, 0),
+                (true, row) if row < ACTIONS.len() => self.waiting = Some(row),
+                (true, row) if row == ACTIONS.len() => {
+                    app.controls.reset_keys();
+                    app.save_settings();
+                }
+                _ => back = true,
+            }
+        }
+        if back && self.keys {
+            (self.keys, self.cursor.selected) = (false, KEYS);
+            return false;
+        }
+        back
+    }
+}
+
+/// Suite donnée à la pause.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pause {
+    Stay,
+    Resume,
+    Leave,
+}
+
+/// Menu ouvert par Échap en pleine partie.
+pub struct PauseMenu {
+    cursor: Cursor,
+    options: Option<Options>,
+}
+
+impl PauseMenu {
+    pub fn new() -> Self {
+        PauseMenu { cursor: Cursor::new(0), options: None }
+    }
+
+    /// Dessine le menu par-dessus la partie ; `frozen` : la partie attend, le joueur étant seul.
+    pub fn run(&mut self, app: &mut App, frozen: bool) -> Pause {
+        let k = Ui::scale();
+        #[cfg(debug_assertions)]
+        if crate::dev::page() == "pause-options" && self.options.is_none() {
+            self.options = Some(Options::new());
+        }
+        if let Some(options) = &mut self.options {
+            draw_rectangle(0.0, 0.0, 500.0 * k, screen_height(), PANEL);
+            draw_rectangle(500.0 * k, 0.0, 3.0 * k, screen_height(), YELLOW);
+            app.ui.text(&app.ui.bold, "OPTIONS", (48.0, 110.0), 64.0, 0.0, WHITE);
+            if options.run(app) {
+                self.options = None;
+            }
+            return Pause::Stay;
+        }
+        let labels = vec![plain("Reprendre"), plain("Options"), plain("Retour au menu")];
+        let (x, top) = (screen_width() / k / 2.0 - 200.0, 300.0);
+        draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.35));
+        draw_rectangle((x - 30.0) * k, 190.0 * k, 460.0 * k, 345.0 * k, PANEL);
+        draw_rectangle((x - 30.0) * k, 190.0 * k, 460.0 * k, 3.0 * k, YELLOW);
+        app.ui.text(&app.ui.bold, "PAUSE", (x, 255.0), 56.0, 0.0, WHITE);
+        let note = if frozen { "La partie attend" } else { "La partie continue pour les autres joueurs" };
+        app.ui.text(&app.ui.medium, note, (x, 282.0), 19.0, 0.0, DIM);
+        app.ui.text(&app.ui.medium, "Flèches + Entrée, ou souris  ·  Échap : reprendre", (x, 515.0), 17.0, 0.0, DIM);
+        let input = self.cursor.run(app, &labels, false, (x, top));
+        if is_key_pressed(KeyCode::Escape) {
+            return Pause::Resume;
+        }
+        if !input.enter {
+            return Pause::Stay;
+        }
+        app.audio.play(Sound::Click, 0.6);
+        match self.cursor.selected {
+            0 => Pause::Resume,
+            1 => {
+                self.options = Some(Options::new());
+                Pause::Stay
+            }
+            _ => Pause::Leave,
+        }
+    }
+}
+
 /// Renvoie le serveur à rejoindre, ou None pour quitter.
 pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
-    let (mut page, mut selected, mut ip) = (Page::Main, 0usize, String::new());
-    // Action dont on attend la nouvelle touche
-    let mut waiting: Option<usize> = None;
-    // Curseur tenu à la souris
-    let mut grabbed: Option<usize> = None;
+    let (mut page, mut cursor, mut ip) = (Page::Main, Cursor::new(0), String::new());
+    let mut options = Options::new();
     // Phares de la voiture exposée : commande et avancement
     #[cfg(debug_assertions)]
     let mut lit = crate::dev::lights();
@@ -274,7 +498,6 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             yaw -= (mouse.x - last_mouse.x) * 0.006;
             idle = 0.0;
         }
-        let moved = mouse != last_mouse;
         last_mouse = mouse;
         if idle > 3.0 {
             yaw += get_frame_time() * 0.22;
@@ -303,8 +526,8 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         ui.text(&ui.medium, MAPS[app.map as usize].1, (52.0, 122.0), 23.0, 0.0, YELLOW);
 
         let spec = &SPECS[app.look.model as usize];
-        let plain = |s: &str| (s.to_string(), None);
-        let labels = match page {
+        let labels: Labels = match page {
+            Page::Settings => vec![],
             Page::Main => vec![plain("Jouer (héberge une partie)"), ("Circuit".into(), Some(MAPS[app.map as usize].0.into())), ("Moment".into(), Some(if app.night { "Nuit" } else { "Jour" }.into())), plain("Rejoindre un ami"), plain("Garage"), plain("Options"), plain("Quitter")],
             Page::Join => vec![plain("Se connecter"), plain("Retour")],
             Page::Garage => vec![
@@ -314,33 +537,8 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 ("Phares".into(), Some(if lit { "Allumés" } else { "Éteints" }.into())),
                 plain("Retour"),
             ],
-            Page::Settings => {
-                let volume = |(name, v): (&&str, &u8)| (name.to_string(), Some(if *v == 0 { "Muet".into() } else { format!("{} %", v * 10) }));
-                let mut l: Vec<_> = VOLUMES.iter().zip(&app.audio.volumes).map(volume).collect();
-                l.extend([
-                    ("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())),
-                    ("Boîte de vitesses".into(), Some(if app.controls.manual { "Manuelle" } else { "Automatique" }.into())),
-                    ("Physique".into(), Some(if app.prefs.realistic { "Réaliste" } else { "Classique" }.into())),
-                    ("Aide au redressement".into(), Some(if app.prefs.realistic { format!("{} %", app.prefs.assist * 10) } else { "Sans effet".into() })),
-                    ("Antipatinage (TCS)".into(), Some(if app.prefs.tcs { "Activé" } else { "Coupé" }.into())),
-                    ("Antiblocage (ABS)".into(), Some(if app.prefs.abs { "Activé" } else { "Coupé" }.into())),
-                    ("Compteurs".into(), Some(GAUGES[app.prefs.gauge as usize].into())),
-                    ("Vue".into(), Some(VIEWS[app.prefs.view as usize].into())),
-                    ("Rétroviseur".into(), Some(if app.prefs.mirror { "Affiché" } else { "Masqué" }.into())),
-                    plain("Touches"),
-                    plain("Retour"),
-                ]);
-                l
-            }
-            Page::Keys => {
-                let key = |i: usize| if waiting == Some(i) { "Appuie sur une touche..." } else { app.controls.name(i) };
-                let mut l: Vec<_> = ACTIONS.iter().enumerate().map(|(i, a)| (a.0.to_string(), Some(key(i).to_string()))).collect();
-                l.extend([plain("Touches par défaut"), plain("Retour")]);
-                l
-            }
         };
         let top = if page == Page::Join { 300.0 } else { 170.0 };
-        let hit = rows(ui, &labels, selected, top);
         match page {
             Page::Join => {
                 ui.text(&ui.medium, "Adresse IP Radmin de l'hôte (Ctrl+V pour coller)", (50.0, 190.0), 21.0, 0.0, DIM);
@@ -360,10 +558,6 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 stat(ui, 629.0, "Turbo", &breath, spec.boost / 1.5);
                 stat(ui, 596.0, "Transmission", drive, if spec.front > 0.0 && spec.front < 1.0 { 1.0 } else { 0.5 });
             }
-            Page::Keys => {
-                let hint = if waiting.is_some() { "Échap : annuler" } else { "Entrée ou clic pour changer une touche" };
-                ui.text(&ui.medium, hint, (50.0, 640.0), 19.0, 0.0, YELLOW);
-            }
             Page::Main | Page::Settings => {}
         }
         if matches!(page, Page::Main | Page::Join) {
@@ -373,58 +567,20 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         ui.text(&ui.medium, concat!("Flèches + Entrée, ou souris  ·  version ", env!("CARGO_PKG_VERSION")), (50.0, 672.0), 17.0, 0.0, DIM);
         ui.text(&ui.medium, "Tracé © contributeurs OpenStreetMap  ·  relief IGN, GSI et EU-DEM  ·  textures Poly Haven", (50.0, 694.0), 14.0, 0.0, DIM);
 
-        if let Some(action) = waiting {
-            // La touche choisie ne doit pas agir aussi sur le menu.
-            let cancel = is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Left);
-            let assigned = !cancel && get_last_key_pressed().is_some_and(|key| app.controls.assign(action, key));
-            if assigned {
-                app.save_settings();
-                app.audio.play(Sound::Ratchet, 0.5);
+        if page == Page::Settings {
+            if options.run(app) {
+                (page, cursor) = (Page::Main, Cursor::new(5));
             }
-            if cancel || assigned {
-                waiting = None;
-            }
+            #[cfg(debug_assertions)]
+            crate::dev::shot();
             next_frame().await;
             continue;
         }
 
         // Actions
-        let before = selected;
-        if let Some((row, ..)) = hit.filter(|_| moved) {
-            selected = row;
-        }
-        let down = is_key_pressed(KeyCode::Down) as usize;
-        let up = is_key_pressed(KeyCode::Up) as usize * (labels.len() - 1);
-        selected = (selected + down + up) % labels.len();
-        if selected != before {
-            app.audio.play(Sound::Click, 0.25);
-        }
-        // Curseur attrapé : il suit la souris jusqu'au relâchement du bouton
-        let at = mouse.x / Ui::scale() - SLIDER.0;
-        let slider = |row: usize| row < VOLUMES.len() || (row == ASSIST && app.prefs.realistic);
-        if let Some((row, true, _)) = hit.filter(|h| page == Page::Settings && slider(h.0) && (-12.0..SLIDER.1 + 12.0).contains(&at)) {
-            grabbed = Some(row);
-        }
-        if !is_mouse_button_down(MouseButton::Left) {
-            grabbed = None;
-        }
-        if let Some(row) = grabbed {
-            selected = row;
-            app.slide(row, (at / SLIDER.1 * 10.0).round().clamp(0.0, 10.0) as u8);
-        }
-        let clicked = hit.filter(|h| h.1 && grabbed.is_none());
-        if let Some((row, ..)) = clicked {
-            selected = row;
-        }
-        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) || clicked.is_some();
-
-        let keys = is_key_pressed(KeyCode::Right) as i32 - is_key_pressed(KeyCode::Left) as i32;
-        let step = if keys != 0 { keys } else { clicked.map_or(enter as i32, |c| c.2) };
-        if page == Page::Settings && selected < KEYS {
-            if step != 0 {
-                app.set(selected, step);
-            }
-        } else if page == Page::Main && (selected == 1 || selected == 2) {
+        let Input { enter, step } = cursor.run(app, &labels, false, (50.0, top));
+        let selected = cursor.selected;
+        if page == Page::Main && (selected == 1 || selected == 2) {
             if step != 0 {
                 if selected == 1 {
                     app.map = (app.map as i32 + step).rem_euclid(MAPS.len() as i32) as u8;
@@ -468,23 +624,16 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 Some(Err(e)) => error = e,
                 None => {
                     error.clear();
-                    (page, selected) = match (page, selected) {
-                        (Page::Main, 3) => (Page::Join, 0),
-                        (Page::Main, 4) => (Page::Garage, 0),
-                        (Page::Main, _) => (Page::Settings, 0),
-                        (Page::Settings, KEYS) => (Page::Keys, 0),
-                        (Page::Keys, row) if row < ACTIONS.len() => {
-                            waiting = Some(row);
-                            (page, row)
+                    page = match (page, selected) {
+                        (Page::Main, 3) => Page::Join,
+                        (Page::Main, 4) => Page::Garage,
+                        (Page::Main, _) => {
+                            options = Options::new();
+                            Page::Settings
                         }
-                        (Page::Keys, row) if row == ACTIONS.len() => {
-                            app.controls.reset_keys();
-                            app.save_settings();
-                            (page, row)
-                        }
-                        (Page::Keys, _) => (Page::Settings, KEYS),
-                        _ => (Page::Main, 0),
+                        _ => Page::Main,
                     };
+                    cursor = Cursor::new(0);
                 }
             }
         }
@@ -503,14 +652,14 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             if page == Page::Main {
                 return None;
             }
-            (page, selected) = if page == Page::Keys { (Page::Settings, KEYS) } else { (Page::Main, 0) };
+            (page, cursor) = (Page::Main, Cursor::new(0));
         }
         #[cfg(debug_assertions)]
         {
             match crate::dev::page().as_str() {
                 "garage" => page = Page::Garage,
                 "settings" => page = Page::Settings,
-                "keys" => page = Page::Keys,
+                "keys" => (page, options.keys) = (Page::Settings, true),
                 _ => {}
             }
             crate::dev::shot();
