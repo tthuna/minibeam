@@ -1,5 +1,9 @@
 # MiniBeam
 
+## Toute PR aboutit à un release
+
+Une PR n'est terminée que lorsqu'elle est fusionnée dans `main` et que le release qui la contient est publié. Suivre les étapes ci-dessous : l'augmentation de `version` (étape 1) se fait dans la PR, la publication (étape 4) après la fusion.
+
 ## Nouvelle version : toujours mettre à jour le release et le lanceur
 
 Une nouvelle version n'est terminée que lorsque le release GitHub est publié et que le lanceur la propose.
