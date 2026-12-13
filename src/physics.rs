@@ -118,11 +118,30 @@ pub const SPECS: [Spec; 6] = [
 
 pub const REDLINE: f32 = 7200.0;
 
-/// Rapport engagé (0 = première) et régime moteur pour une vitesse en m/s.
+/// Vitesse au régime maximal de chaque rapport, en m/s.
+const TOP: [f32; 6] = [16.0, 26.0, 37.0, 49.0, 62.0, 80.0];
+pub const GEARS: u8 = TOP.len() as u8;
+
+/// Rapport engagé (0 = première) et régime moteur pour une vitesse en m/s, en boîte automatique.
 pub fn gear_rpm(speed: f32) -> (usize, f32) {
-    const TOP: [f32; 6] = [16.0, 26.0, 37.0, 49.0, 62.0, 80.0];
     let gear = TOP.iter().position(|t| speed.abs() < t * 0.97).unwrap_or(5);
     (gear, (speed.abs() / TOP[gear] * REDLINE).clamp(950.0, REDLINE))
+}
+
+/// Comme `gear_rpm`, selon la boîte : `gear` vaut 0 en automatique, sinon le rapport choisi (1 à 6).
+pub fn drivetrain(speed: f32, gear: u8) -> (usize, f32) {
+    if gear == 0 {
+        return gear_rpm(speed);
+    }
+    let index = (gear.min(GEARS) - 1) as usize;
+    (index, (speed.abs() / TOP[index] * REDLINE).clamp(950.0, REDLINE))
+}
+
+/// Rapport manuel après une demande de changement ; refuse de rétrograder en surrégime.
+pub fn shift(gear: u8, step: i32, speed: f32) -> u8 {
+    let wanted = (gear as i32 + step).clamp(1, GEARS as i32) as u8;
+    let overrev = wanted < gear && speed.abs() > TOP[wanted as usize - 1];
+    if overrev { gear } else { wanted }
 }
 
 struct Beam {
@@ -142,6 +161,8 @@ pub struct Car {
     wheels: [Vec3; 4],
     pub steer: f32,
     pub keys: u8,
+    /// 0 : boîte automatique ; 1 à 6 : rapport choisi par le joueur.
+    pub gear: u8,
     pub look: Look,
 }
 
@@ -214,6 +235,7 @@ impl Car {
             wheels: [origin; 4],
             steer: 0.0,
             keys: 0,
+            gear: 0,
             look,
         }
     }
@@ -275,8 +297,18 @@ impl Car {
         let reversing = key(BRAKE) && !key(THROTTLE) && speed < 0.5;
         let engine = if key(THROTTLE) {
             // Courbe de puissance : pleine vers 6000 tr/min, creuse à bas régime
-            let rev = gear_rpm(speed).1 / 6000.0;
-            (spec.power * (1.0 - 0.45 * (1.0 - rev).powi(2)) / speed.abs().max(1.0)).min(9_000.0)
+            let (index, rpm) = drivetrain(speed, self.gear);
+            let rev = rpm / 6000.0;
+            let mut power = spec.power * (1.0 - 0.45 * (1.0 - rev).powi(2));
+            let pace = speed.abs().max(1.0);
+            if self.gear > 1 {
+                // Rapport trop long : sous 3600 tr/min, la puissance chute avec le régime.
+                power *= (pace / TOP[index] * REDLINE / 3600.0).min(1.0);
+            }
+            if (1..GEARS).contains(&self.gear) && pace >= TOP[index] {
+                power = 0.0; // rupteur : il faut passer le rapport supérieur
+            }
+            (power / pace).min(9_000.0)
         } else if reversing && speed > -12.0 {
             -5_000.0
         } else {
@@ -527,6 +559,32 @@ mod tests {
         let v = car(&mut s, 0).velocity();
         println!("frein puis recule: {v}");
         assert!(v.z < -5.0);
+    }
+
+    #[test]
+    fn manual_gearbox_needs_the_right_gear() {
+        let launch = |gear: u8, seconds: f32| {
+            let mut s = sim(vec![], 1);
+            run(&mut s, 1.0);
+            car(&mut s, 0).gear = gear;
+            car(&mut s, 0).keys = THROTTLE;
+            run(&mut s, seconds);
+            car(&mut s, 0).velocity().z
+        };
+        let (auto, first, sixth) = (launch(0, 2.0), launch(1, 2.0), launch(6, 2.0));
+        println!("2 s plein gaz: auto {auto}, 1re {first}, 6e {sixth}");
+        assert!((auto - first).abs() < 1.0 && sixth < first * 0.6);
+        let limited = launch(1, 8.0);
+        println!("rupteur en 1re: {limited}");
+        assert!((14.0..17.0).contains(&limited));
+    }
+
+    #[test]
+    fn shifting_stays_in_range_and_refuses_overrev() {
+        assert_eq!((shift(1, -1, 0.0), shift(1, 1, 10.0), shift(6, 1, 70.0)), (1, 2, 6));
+        assert_eq!((shift(4, -1, 45.0), shift(4, -1, 30.0)), (4, 3));
+        assert_eq!(drivetrain(20.0, 0), gear_rpm(20.0));
+        assert!(drivetrain(20.0, 5).1 < drivetrain(20.0, 2).1);
     }
 
     #[test]

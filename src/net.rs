@@ -1,7 +1,7 @@
 //! Réseau UDP. L'hôte simule tout dans un thread ; chaque joueur (hôte compris)
 //! envoie ses touches et reçoit la position des nœuds de chaque voiture.
 
-use crate::physics::{Car, Look, Sim, POINTS, RESET, SPECS, TICK};
+use crate::physics::{Car, Look, Sim, GEARS, POINTS, RESET, SPECS, TICK};
 use crate::track::TRACK;
 use macroquad::math::{vec3, Vec3};
 use std::io::ErrorKind;
@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MB3";
-/// Magie, joueur, voiture, tick, braquage, touches, apparence
-const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 3;
+const MAGIC: &[u8; 3] = b"MB4";
+/// Magie, joueur, voiture, tick, braquage, touches, rapport, apparence
+const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 3;
 const SNAPSHOT_LEN: usize = HEADER + 12 + POINTS * 6;
 
 pub struct Snapshot {
@@ -23,6 +23,8 @@ pub struct Snapshot {
     pub tick: u32,
     pub steer: f32,
     pub keys: u8,
+    /// 0 : boîte automatique ; sinon rapport choisi.
+    pub gear: u8,
     pub look: Look,
     pub points: [Vec3; POINTS],
 }
@@ -34,7 +36,7 @@ fn encode(you: usize, id: usize, tick: u32, car: &Car) -> Vec<u8> {
     out.extend([you as u8, id as u8]);
     out.extend(tick.to_le_bytes());
     out.extend(car.steer.to_le_bytes());
-    out.extend([car.keys, car.look.model, car.look.paint, car.look.wheels]);
+    out.extend([car.keys, car.gear, car.look.model, car.look.paint, car.look.wheels]);
     for v in points[0].to_array() {
         out.extend(v.to_le_bytes());
     }
@@ -71,7 +73,8 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
         tick: u32::from_le_bytes(word(5)),
         steer: float(9),
         keys: b[13],
-        look: look(&b[14..17])?,
+        gear: b[14].min(GEARS),
+        look: look(&b[15..18])?,
         points: std::array::from_fn(|p| {
             let i = HEADER + 12 + p * 6;
             origin + vec3(mm(i), mm(i + 2), mm(i + 4))
@@ -79,9 +82,9 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
     })
 }
 
-pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, look: Look) {
+pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, gear: u8, look: Look) {
     // Une perte est sans effet : l'état complet repart à l'image suivante.
-    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, look.model, look.paint, look.wheels], host);
+    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear, look.model, look.paint, look.wheels], host);
 }
 
 /// Vide la file de réception d'un socket non bloquant.
@@ -113,7 +116,7 @@ fn serve(socket: UdpSocket) {
     let mut tick = 0u32;
     loop {
         receive(&socket, |data, from| {
-            let Some((&keys, rest)) = data.strip_prefix(MAGIC).and_then(|d| d.split_first()) else { return };
+            let Some(&[keys, gear, ref rest @ ..]) = data.strip_prefix(MAGIC) else { return };
             let Some(look) = look(rest) else { return };
             let known = clients.iter().position(|c| c.is_some_and(|c| c.0 == from));
             let Some(slot) = known.or_else(|| clients.iter().position(|c| c.is_none())) else { return };
@@ -127,6 +130,7 @@ fn serve(socket: UdpSocket) {
             }
             if let Some(car) = &mut sim.cars[slot] {
                 car.keys = keys;
+                car.gear = gear.min(GEARS);
             }
         });
         for (slot, client) in clients.iter_mut().enumerate() {
@@ -174,8 +178,8 @@ mod tests {
         sockets[0].send_to(b"n'importe quoi", host).unwrap();
         let mut last: [[Option<Snapshot>; 2]; 2] = Default::default();
         for _ in 0..180 {
-            send_keys(&sockets[0], host, THROTTLE, Look { model: 2, paint: 3, wheels: 1 });
-            send_keys(&sockets[1], host, 0, Look::default());
+            send_keys(&sockets[0], host, THROTTLE, 2, Look { model: 2, paint: 3, wheels: 1 });
+            send_keys(&sockets[1], host, 0, 0, Look::default());
             for (s, seen) in sockets.iter().zip(&mut last) {
                 receive(s, |d, _| {
                     let snap = decode(d).expect("paquet valide");
@@ -192,7 +196,8 @@ mod tests {
         let moved = |car: usize| crate::physics::center(&get(1, car).points).distance(TRACK.grid[car].0);
         assert!(moved(driver) > 5.0 && moved(1 - driver) < 1.5);
         assert_eq!(get(1, driver).look, Look { model: 2, paint: 3, wheels: 1 });
-        assert_eq!(get(1, driver).keys, THROTTLE);
+        assert_eq!((get(1, driver).keys, get(1, driver).gear), (THROTTLE, 2));
+        assert_eq!(get(0, 1 - driver).gear, 0);
         assert!(decode(b"MB2").is_none());
     }
 }

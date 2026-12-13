@@ -8,6 +8,12 @@ Si Windows affiche « Windows a protégé votre ordinateur » : Informations com
 
 Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte choisit « Jouer », les autres « Rejoindre un ami » avec son adresse IP (Radmin VPN, port UDP 7777).
 
+## Commandes
+
+Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `Échap` pour le menu.
+
+Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte un rapport et `A` rétrograde ; la marche arrière reste sur la touche de frein, à l'arrêt.
+
 ## Développement
 
 Il faut [Rust](https://rustup.rs). `cargo run` lance le jeu, `cargo run --bin launcher` le lanceur, `cargo test` les tests.

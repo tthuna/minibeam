@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod controls;
 #[cfg(debug_assertions)]
 mod dev;
 mod effects;
@@ -13,6 +14,7 @@ mod track;
 mod ui;
 
 use audio::{Audio, CarSound, Listener, Sound};
+use controls::Controls;
 use effects::{Contact, Effects};
 use macroquad::prelude::*;
 use menu::App;
@@ -35,6 +37,8 @@ struct Replay {
     speed: f32,
     rpm: f32,
     gear: usize,
+    /// Rapport choisi par le joueur ; 0 en boîte automatique.
+    manual: u8,
     throttle: bool,
     /// Violence du dernier choc, en m/s perdus d'un tick à l'autre ; remis à zéro une fois joué.
     impact: f32,
@@ -84,7 +88,8 @@ impl Replay {
         self.spin += self.speed * dt / WHEEL_RADIUS;
         self.throttle = b.keys & THROTTLE != 0;
         let launch = if self.throttle && self.speed.abs() < 5.0 { 3200.0 } else { 0.0 };
-        let target = gear_rpm(self.speed).1.max(launch);
+        self.manual = b.gear;
+        let target = drivetrain(self.speed, b.gear).1.max(launch);
         self.rpm += (target - self.rpm) * (dt * 12.0).min(1.0);
         self.rpm = self.rpm.max(900.0);
         Some(CarView {
@@ -118,19 +123,12 @@ impl Replay {
     }
 }
 
-fn read_keys() -> u8 {
+fn read_keys(controls: &Controls) -> u8 {
     #[cfg(debug_assertions)]
     if dev::keys() != 0 {
         return dev::keys();
     }
-    let down = |keys: &[KeyCode], bit: u8| if keys.iter().any(|k| is_key_down(*k)) { bit } else { 0 };
-    // miniquad lit la position physique : W/A sont les touches Z/Q d'un clavier AZERTY.
-    down(&[KeyCode::Up, KeyCode::W], THROTTLE)
-        | down(&[KeyCode::Down, KeyCode::S], BRAKE)
-        | down(&[KeyCode::Left, KeyCode::A], LEFT)
-        | down(&[KeyCode::Right, KeyCode::D], RIGHT)
-        | down(&[KeyCode::Space], HANDBRAKE)
-        | down(&[KeyCode::R], RESET)
+    controls.held()
 }
 
 /// Compte-tours, rapport et vitesse, en bas à droite.
@@ -160,12 +158,12 @@ fn dashboard(ui: &Ui, me: &Replay) {
 
 /// Joue les sons ponctuels d'une voiture : passage de rapport, décharge du turbo, chocs.
 fn one_shots(audio: &mut Audio, car: &mut Replay, model: u8, was_throttle: bool, gain: f32) {
-    let gear = gear_rpm(car.speed).0;
+    let gear = drivetrain(car.speed, car.manual).0;
     // Marge de 0,5 m/s : pas de va-et-vient pile sur un changement de rapport.
-    let settled = gear == car.gear || gear_rpm(car.speed - 0.5).0 == gear_rpm(car.speed + 0.5).0;
+    let settled = car.manual > 0 || gear_rpm(car.speed - 0.5).0 == gear_rpm(car.speed + 0.5).0;
     let turbo = SPECS[model as usize].turbo;
     if gear != car.gear && settled {
-        if gear > car.gear {
+        if gear > car.gear || car.manual > 0 {
             audio.play(Sound::Shift, 0.35 * gain);
         }
         car.gear = gear;
@@ -191,10 +189,16 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     let (mut latest, mut last_packet, started) = (0u32, get_time(), get_time());
     let mut view_tick = 0.0f64;
     let mut eye = Vec3::splat(f32::MAX);
+    let mut gear = app.controls.manual as u8;
 
     while !is_key_pressed(KeyCode::Escape) {
         let dt = get_frame_time().min(0.1);
-        net::send_keys(&socket, host, read_keys(), app.look);
+        let keys = read_keys(&app.controls);
+        if app.controls.manual {
+            // Une voiture réparée repart arrêtée, donc en première.
+            gear = if keys & RESET != 0 { 1 } else { shift(gear, app.controls.shift(), replays[me].speed) };
+        }
+        net::send_keys(&socket, host, keys, gear, app.look);
         net::receive(&socket, |data, from| {
             let Some(s) = net::decode(data).filter(|_| from == host) else { return };
             // L'hôte a redémarré : ses ticks repartent de zéro.
@@ -273,9 +277,13 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             ui.text(&ui.medium, &format!("{} joueurs", cars.len()), (26.0, 40.0), 24.0, 0.0, WHITE);
         }
         if get_time() - started < 12.0 {
-            let help = "ZQSD ou flèches : conduire    Espace : frein à main    R : réparer    Échap : menu";
-            draw_rectangle(14.0 * k, (bottom - 52.0) * k, 650.0 * k, 36.0 * k, Color::new(0.02, 0.035, 0.07, 0.72));
-            ui.text(&ui.medium, help, (26.0, bottom - 28.0), 20.0, 0.0, WHITE);
+            let help = app.controls.help();
+            let width = |line: &String| measure_text(line, Some(&ui.medium), (20.0 * k).round().max(1.0) as u16, 1.0).width;
+            let (w, h) = (help.iter().map(width).fold(0.0, f32::max) + 24.0 * k, 10.0 + 26.0 * help.len() as f32);
+            draw_rectangle(14.0 * k, (bottom - 16.0 - h) * k, w, h * k, Color::new(0.02, 0.035, 0.07, 0.72));
+            for (i, line) in help.iter().rev().enumerate() {
+                ui.text(&ui.medium, line, (26.0, bottom - 28.0 - 26.0 * i as f32), 20.0, 0.0, WHITE);
+            }
         }
         if get_time() - last_packet > 1.5 {
             let text = format!("Pas de réponse de {host} : vérifie l'IP et le pare-feu de l'hôte (UDP {})", net::PORT);
@@ -307,7 +315,7 @@ async fn main() {
         ui.text(&ui.bold, "Chargement de Magny-Cours...", (50.0, 120.0), 46.0, 0.0, WHITE);
         next_frame().await;
     }
-    let mut app = App { renderer: Renderer::new(), audio: Audio::new(), ui, look: menu::load_look(), fullscreen: false };
+    let mut app = App { renderer: Renderer::new(), audio: Audio::new(), ui, look: menu::load_look(), fullscreen: false, controls: Controls::default() };
     app.load_settings();
     let mut error = String::new();
     // Argument facultatif : "host" ou une adresse IP, pour sauter le menu une fois.

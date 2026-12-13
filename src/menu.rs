@@ -1,6 +1,7 @@
 //! Menu principal et garage, dessinés par-dessus la voiture exposée en 3D.
 
 use crate::audio::{Audio, Sound, VOLUMES};
+use crate::controls::{Controls, ACTIONS};
 use crate::net;
 use crate::physics::{rest_nodes, Look, NODES, POINTS, SPECS};
 use crate::render::{CarView, Renderer, Scene, PAINTS, WHEELS};
@@ -18,6 +19,7 @@ pub struct App {
     pub ui: Ui,
     pub look: Look,
     pub fullscreen: bool,
+    pub controls: Controls,
 }
 
 /// Garage et paramètres sont gardés d'une partie à l'autre.
@@ -47,26 +49,34 @@ fn parse_look(text: &str) -> Look {
     Look { model: next(SPECS.len()), paint: next(PAINTS.len()), wheels: next(WHEELS.len()) }
 }
 
-/// Volumes puis plein écran.
-fn parse_settings(text: &str) -> ([u8; VOLUMES.len()], bool) {
-    let mut n = text.split_whitespace().map(|w| w.parse::<u8>().ok());
-    let volumes = std::array::from_fn(|_| n.next().flatten().filter(|v| *v <= 10).unwrap_or(10));
-    (volumes, n.next().flatten() == Some(1))
+/// Lignes de la page Options qui suivent les volumes.
+const FULLSCREEN: usize = VOLUMES.len();
+const GEARBOX: usize = FULLSCREEN + 1;
+const KEYS: usize = GEARBOX + 1;
+
+/// Volumes, plein écran, puis boîte et touches (absentes des fichiers d'avant la 0.5).
+fn parse_settings(text: &str) -> ([u8; VOLUMES.len()], bool, Controls) {
+    let mut n = text.split_whitespace().map(|w| w.parse::<u16>().ok());
+    let volumes = std::array::from_fn(|_| n.next().flatten().filter(|v| *v <= 10).unwrap_or(10) as u8);
+    (volumes, n.next().flatten() == Some(1), Controls::parse(n))
 }
 
 impl App {
     pub fn load_settings(&mut self) {
-        (self.audio.volumes, self.fullscreen) = parse_settings(&load("parametres.txt"));
+        (self.audio.volumes, self.fullscreen, self.controls) = parse_settings(&load("parametres.txt"));
         if self.fullscreen {
             set_fullscreen(true);
         }
     }
 
-    /// Modifie une ligne de la page Paramètres et l'enregistre.
+    /// Modifie une ligne de la page Options et l'enregistre.
     fn set(&mut self, row: usize, step: i32) {
         if let Some(v) = self.audio.volumes.get_mut(row) {
             *v = (*v as i32 + step).clamp(0, 10) as u8;
             self.audio.preview(row);
+        } else if row == GEARBOX {
+            self.controls.manual = !self.controls.manual;
+            self.audio.play(Sound::Shift, 0.5);
         } else {
             self.fullscreen = !self.fullscreen;
             set_fullscreen(self.fullscreen);
@@ -76,8 +86,12 @@ impl App {
                 miniquad::window::set_window_position(80, 60);
             }
         }
+        self.save_settings();
+    }
+
+    fn save_settings(&self) {
         let [a, b, c, d] = self.audio.volumes;
-        save("parametres.txt", format!("{a} {b} {c} {d} {}", self.fullscreen as u8));
+        save("parametres.txt", format!("{a} {b} {c} {d} {} {}", self.fullscreen as u8, self.controls.save()));
     }
 }
 
@@ -120,6 +134,7 @@ enum Page {
     Join,
     Garage,
     Settings,
+    Keys,
 }
 
 /// Lignes de la page et action de la souris : (ligne survolée, clic, sens du clic sur une flèche).
@@ -127,19 +142,26 @@ fn rows(ui: &Ui, labels: &[(String, Option<String>)], selected: usize, top: f32)
     let k = Ui::scale();
     let (mx, my) = mouse_position();
     let mut hit = None;
+    // Les longues listes se resserrent pour rester au-dessus du bas du panneau.
+    let pitch = (440.0 / labels.len() as f32).min(62.0);
+    let compact = pitch < 50.0;
     for (i, (label, value)) in labels.iter().enumerate() {
-        let (x, y, w, h) = (50.0, top + i as f32 * 62.0, 400.0, 52.0);
+        let (x, y, w, h) = (50.0, top + i as f32 * pitch, 400.0, pitch * 52.0 / 62.0);
+        let fit = h / 52.0;
         let on = i == selected;
         let fill = if on { YELLOW } else { Color::new(1.0, 1.0, 1.0, 0.07) };
         draw_rectangle(x * k, y * k, w * k, h * k, fill);
         let ink = if on { Color::new(0.03, 0.05, 0.10, 1.0) } else { WHITE };
-        if let Some(value) = value {
-            ui.text(&ui.medium, label, (x + 16.0, y + 20.0), 17.0, 0.0, if on { ink } else { DIM });
-            ui.text(&ui.bold, value, (x + w / 2.0, y + 42.0), 25.0, 0.5, ink);
-            ui.text(&ui.bold, "<", (x + 18.0, y + 43.0), 28.0, 0.0, ink);
-            ui.text(&ui.bold, ">", (x + w - 18.0, y + 43.0), 28.0, 1.0, ink);
+        if let Some(value) = value.as_ref().filter(|_| compact) {
+            ui.text(&ui.medium, label, (x + 16.0, y + h * 0.69), 20.0, 0.0, if on { ink } else { DIM });
+            ui.text(&ui.bold, value, (x + w - 16.0, y + h * 0.69), 22.0, 1.0, ink);
+        } else if let Some(value) = value {
+            ui.text(&ui.medium, label, (x + 16.0, y + 20.0 * fit), 17.0 * fit, 0.0, if on { ink } else { DIM });
+            ui.text(&ui.bold, value, (x + w / 2.0, y + 42.0 * fit), 25.0 * fit, 0.5, ink);
+            ui.text(&ui.bold, "<", (x + 18.0, y + 43.0 * fit), 28.0 * fit, 0.0, ink);
+            ui.text(&ui.bold, ">", (x + w - 18.0, y + 43.0 * fit), 28.0 * fit, 1.0, ink);
         } else {
-            ui.text(&ui.bold, label, (x + 20.0, y + 36.0), 29.0, 0.0, ink);
+            ui.text(&ui.bold, label, (x + if compact { 16.0 } else { 20.0 }, y + h * 0.69), if compact { 22.0 } else { 29.0 * fit }, 0.0, ink);
         }
         if Rect::new(x * k, y * k, w * k, h * k).contains(vec2(mx, my)) {
             let side = if mx < (x + w / 2.0) * k { -1 } else { 1 };
@@ -160,6 +182,8 @@ fn stat(ui: &Ui, y: f32, label: &str, value: &str, level: f32) {
 /// Renvoie le serveur à rejoindre, ou None pour quitter.
 pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
     let (mut page, mut selected, mut ip) = (Page::Main, 0usize, String::new());
+    // Action dont on attend la nouvelle touche
+    let mut waiting: Option<usize> = None;
     let (mut yaw, mut idle, mut last_mouse) = (0.6f32, 10.0f32, vec2(0.0, 0.0));
     loop {
         // Caméra : tourne seule, ou suit la souris quand on fait glisser
@@ -191,7 +215,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         let spec = &SPECS[app.look.model as usize];
         let plain = |s: &str| (s.to_string(), None);
         let labels = match page {
-            Page::Main => vec![plain("Jouer (héberge une partie)"), plain("Rejoindre un ami"), plain("Garage"), plain("Paramètres"), plain("Quitter")],
+            Page::Main => vec![plain("Jouer (héberge une partie)"), plain("Rejoindre un ami"), plain("Garage"), plain("Options"), plain("Quitter")],
             Page::Join => vec![plain("Se connecter"), plain("Retour")],
             Page::Garage => vec![
                 ("Voiture".into(), Some(spec.name.into())),
@@ -202,7 +226,18 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             Page::Settings => {
                 let volume = |(name, v): (&&str, &u8)| (name.to_string(), Some(if *v == 0 { "Muet".into() } else { format!("{} %", v * 10) }));
                 let mut l: Vec<_> = VOLUMES.iter().zip(&app.audio.volumes).map(volume).collect();
-                l.extend([("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())), plain("Retour")]);
+                l.extend([
+                    ("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())),
+                    ("Boîte de vitesses".into(), Some(if app.controls.manual { "Manuelle" } else { "Automatique" }.into())),
+                    plain("Touches"),
+                    plain("Retour"),
+                ]);
+                l
+            }
+            Page::Keys => {
+                let key = |i: usize| if waiting == Some(i) { "Appuie sur une touche..." } else { app.controls.name(i) };
+                let mut l: Vec<_> = ACTIONS.iter().enumerate().map(|(i, a)| (a.0.to_string(), Some(key(i).to_string()))).collect();
+                l.extend([plain("Touches par défaut"), plain("Retour")]);
                 l
             }
         };
@@ -224,6 +259,10 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 stat(ui, 526.0, "Adhérence", &format!("{:.0} %", spec.grip * 100.0), spec.grip / 1.1);
                 stat(ui, 564.0, "Transmission", drive, if spec.front > 0.0 { 1.0 } else { 0.5 });
             }
+            Page::Keys => {
+                let hint = if waiting.is_some() { "Échap : annuler" } else { "Entrée ou clic pour changer une touche" };
+                ui.text(&ui.medium, hint, (50.0, 640.0), 19.0, 0.0, YELLOW);
+            }
             Page::Main | Page::Settings => {}
         }
         if matches!(page, Page::Main | Page::Join) {
@@ -232,6 +271,21 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         ui.text(&ui.medium, &error, (50.0, 625.0), 20.0, 0.0, Color::new(1.0, 0.45, 0.4, 1.0));
         ui.text(&ui.medium, concat!("Flèches + Entrée, ou souris  ·  version ", env!("CARGO_PKG_VERSION")), (50.0, 672.0), 17.0, 0.0, DIM);
         ui.text(&ui.medium, "Tracé © contributeurs OpenStreetMap  ·  relief IGN  ·  textures Poly Haven", (50.0, 694.0), 14.0, 0.0, DIM);
+
+        if let Some(action) = waiting {
+            // La touche choisie ne doit pas agir aussi sur le menu.
+            let cancel = is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Left);
+            let assigned = !cancel && get_last_key_pressed().is_some_and(|key| app.controls.assign(action, key));
+            if assigned {
+                app.save_settings();
+                app.audio.play(Sound::Ratchet, 0.5);
+            }
+            if cancel || assigned {
+                waiting = None;
+            }
+            next_frame().await;
+            continue;
+        }
 
         // Actions
         let before = selected;
@@ -252,7 +306,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
 
         let keys = is_key_pressed(KeyCode::Right) as i32 - is_key_pressed(KeyCode::Left) as i32;
         let step = if keys != 0 { keys } else { clicked.map_or(enter as i32, |c| c.2) };
-        if page == Page::Settings && selected + 1 < labels.len() {
+        if page == Page::Settings && selected < KEYS {
             if step != 0 {
                 app.set(selected, step);
             }
@@ -285,6 +339,17 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                         (Page::Main, 1) => (Page::Join, 0),
                         (Page::Main, 2) => (Page::Garage, 0),
                         (Page::Main, _) => (Page::Settings, 0),
+                        (Page::Settings, KEYS) => (Page::Keys, 0),
+                        (Page::Keys, row) if row < ACTIONS.len() => {
+                            waiting = Some(row);
+                            (page, row)
+                        }
+                        (Page::Keys, row) if row == ACTIONS.len() => {
+                            app.controls.reset_keys();
+                            app.save_settings();
+                            (page, row)
+                        }
+                        (Page::Keys, _) => (Page::Settings, KEYS),
                         _ => (Page::Main, 0),
                     };
                 }
@@ -305,13 +370,14 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             if page == Page::Main {
                 return None;
             }
-            (page, selected) = (Page::Main, 0);
+            (page, selected) = if page == Page::Keys { (Page::Settings, KEYS) } else { (Page::Main, 0) };
         }
         #[cfg(debug_assertions)]
         {
             match crate::dev::page().as_str() {
                 "garage" => page = Page::Garage,
                 "settings" => page = Page::Settings,
+                "keys" => page = Page::Keys,
                 _ => {}
             }
             crate::dev::shot();
@@ -333,9 +399,12 @@ mod tests {
 
     #[test]
     fn settings_survive_a_damaged_file() {
-        assert_eq!(parse_settings("7 0 10 3 1"), ([7, 0, 10, 3], true));
-        assert_eq!(parse_settings("99 x -1"), ([10; 4], false));
-        assert_eq!(parse_settings(""), ([10; 4], false));
+        assert_eq!(parse_settings("7 0 10 3 1"), ([7, 0, 10, 3], true, Controls::default()));
+        assert_eq!(parse_settings("99 x -1"), ([10; 4], false, Controls::default()));
+        assert_eq!(parse_settings(""), ([10; 4], false, Controls::default()));
+        let mut manual = Controls::default();
+        manual.manual = true;
+        assert_eq!(parse_settings(&format!("7 0 10 3 0 {}", manual.save())), ([7, 0, 10, 3], false, manual));
     }
 
     #[test]
