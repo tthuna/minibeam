@@ -469,13 +469,18 @@ impl Sim {
 
     pub fn spawn_at_start(&mut self, slot: usize, look: Look) {
         let (p, yaw) = self.track.grid.get(slot).copied().unwrap_or_default();
+        #[cfg(debug_assertions)]
+        let (p, yaw) = crate::dev::spot(self.track).unwrap_or((p, yaw));
         self.spawn(slot, p + Vec3::Y * 0.5, yaw, look);
     }
 
     /// Répare la voiture sur place et la remet à l'endroit.
     pub fn reset(&mut self, slot: usize) {
         if let Some(car) = &self.cars[slot] {
-            let (c, f) = (center(&car.pos), forward(&car.pos));
+            let (mut c, mut f) = (center(&car.pos), forward(&car.pos));
+            if let Some((road, yaw)) = self.track.rescue(c) {
+                (c, f) = (road, vec3(yaw.sin(), 0.0, yaw.cos()));
+            }
             let floor = self.track.ground(c.x, c.z).0 + 0.5;
             self.spawn(slot, vec3(c.x, c.y.max(floor), c.z), f.x.atan2(f.z), car.look);
         }
@@ -518,7 +523,7 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::track::TRACK;
+    use crate::track::{TOUGE, TRACK};
 
     fn sim(world: Vec<Obb>, n: usize) -> Sim {
         let mut s = Sim { track: Track::flat(world), cars: (0..n).map(|_| None).collect() };
@@ -678,6 +683,51 @@ mod tests {
         println!("tour: {travelled} m en {:.1} s, hors piste {off} ticks, dégâts {}", ticks as f32 * TICK, damage(c));
         assert!(travelled >= line.len() as i32, "bloqué à {}", center(&c.pos));
         assert!(off < 60 && damage(c) < 0.01);
+    }
+
+    /// Le même pilote prudent descend tout le col sans toucher un rail.
+    #[test]
+    fn autopilot_descends_the_mountain_pass() {
+        let line = &TOUGE.line;
+        let mut s = Sim { track: &TOUGE, cars: vec![None] };
+        s.spawn_at_start(0, Look::default());
+        let at = |i: usize| line[i.min(line.len() - 1)].with_y(0.0);
+        let (mut i, mut off, mut ticks) = (20, 0, 0);
+        while i + 10 < line.len() && ticks < 60 * 900 {
+            let c = car(&mut s, 0);
+            let (p, f, v) = (center(&c.pos), forward(&c.pos), c.velocity().length());
+            let d = |k: &usize| at(*k).distance_squared(p.with_y(0.0));
+            i = (i.saturating_sub(5)..(i + 15).min(line.len())).min_by(|a, b| d(a).total_cmp(&d(b))).unwrap();
+            let turn = |k: usize| (at(k + 12) - at(k + 6)).angle_between(at(k + 6) - at(k)) / 6.0;
+            let limit = (0..(20.0 + v * v / 8.0) as usize)
+                .step_by(3)
+                .filter(|k| i + k + 12 < line.len())
+                .map(|k| (4.0 / turn((i + k).saturating_sub(6)).max(1e-3) + (k as f32 - 8.0).max(0.0) * 6.0).sqrt())
+                .fold(28.0, f32::min);
+            let to = at(i + 4 + (v * 0.4) as usize) - p.with_y(0.0);
+            let side = f.z * to.x - f.x * to.z;
+            let wanted = (side / to.length_squared().max(1.0) * 5.8).clamp(-0.6, 0.6);
+            c.keys = if v < limit { THROTTLE } else if v > limit + 1.0 { BRAKE } else { 0 }
+                | if wanted > c.steer + 0.01 { LEFT } else if wanted < c.steer - 0.01 { RIGHT } else { 0 };
+            off += (TOUGE.surface(p.x, p.z) != Surface::Asphalt) as i32;
+            s.tick();
+            ticks += 1;
+        }
+        let c = car(&mut s, 0);
+        println!("col: {i} m sur {} en {:.1} s, hors route {off} ticks, dégâts {}", line.len(), ticks as f32 * TICK, damage(c));
+        assert!(i + 10 >= line.len(), "bloqué à {i} m, {}", center(&c.pos));
+        assert!(off < 30 && damage(c) < 0.01);
+    }
+
+    #[test]
+    fn repairing_below_the_pass_brings_the_car_back_on_the_road() {
+        let mut s = Sim { track: &TOUGE, cars: vec![None] };
+        let (p, q) = (TOUGE.line[1000], TOUGE.line[1010]);
+        let out = (q - p).cross(Vec3::Y).normalize() * 18.0;
+        s.spawn(0, vec3(p.x + out.x, TOUGE.ground(p.x + out.x, p.z + out.z).0 + 1.0, p.z + out.z), 0.0, Look::default());
+        s.reset(0);
+        let c = center(&car(&mut s, 0).pos);
+        assert_eq!(TOUGE.surface(c.x, c.z), Surface::Asphalt);
     }
 
     #[test]

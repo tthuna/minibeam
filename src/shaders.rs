@@ -167,7 +167,7 @@ void main() {
 "#;
 
 pub const TERRAIN_FS: &str = r#"
-uniform vec4 map;        // demi-étendues x et z, abscisse du départ
+uniform vec4 map;        // demi-étendues x et z, abscisse du départ, w : 1 au col de montagne
 uniform vec4 cars[16];   // position et cap de chaque voiture : occlusion au sol
 uniform sampler2D surfacemap;
 uniform sampler2D alongmap;
@@ -207,6 +207,11 @@ void main() {
     vec3 gravelC = linear(texture(gravelTex, xz / 2.0).rgb), gravelN = texture(gravelNormal, xz / 2.0).xyz;
     vec3 tarC = linear(texture(asphaltTex, xz / 2.7).rgb), tarN = texture(asphaltNormal, xz / 2.7).xyz;
     float bumpiness = 0.9, gloss = 0.0;
+    // Au col : sous-bois plus sombre, et terre à nu dans les pentes raides
+    albedo *= mix(1.0, 0.72, map.w);
+    float bare = map.w * (1.0 - smoothstep(0.80, 0.90, n.y + (g1.g - 0.35) * 0.12));
+    albedo = mix(albedo, gravelC * vec3(0.26, 0.20, 0.14), bare);
+    bump = mix(bump, gravelN, bare);
 
     if (abs(xz.x) < map.x && abs(xz.y) < map.y) {
         vec2 q = xz + map.xy - 0.5;
@@ -237,11 +242,14 @@ void main() {
             racing = mix(racing, vec3(check * 0.6 + 0.015), band(d, -0.6, 0.6, px));
             for (int k = 0; k < 8; k++) {
                 float slot = d + 5.6 + float(k) * 9.0;
-                float lat = a.z - (k % 2 == 0 ? 3.2 : -3.2);
+                float lat = a.z - (k % 2 == 0 ? 1.0 : -1.0) * mix(3.2, 1.9, map.w);
                 white = max(white, band(slot, -0.1, 0.1, px) * band(lat, -1.2, 1.2, px));
                 white = max(white, band(slot, -0.9, 0.0, px) * max(band(lat, -1.2, -1.05, px), band(lat, 1.05, 1.2, px)));
             }
             racing = mix(racing, vec3(0.62) * (0.75 + 0.5 * blotch), white * 0.9);
+            // Ligne centrale jaune de la route de montagne, interrompue sur la grille
+            float middle = map.w * band(a.z, -0.07, 0.07, px) * smoothstep(1.0, 2.0, d);
+            racing = mix(racing, vec3(0.60, 0.33, 0.03) * (0.75 + 0.5 * blotch), middle * 0.9);
             albedo = mix(albedo, racing, track);
             gloss = track;
             // Vibreurs rouges et blancs

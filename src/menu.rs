@@ -5,6 +5,7 @@ use crate::controls::{Controls, ACTIONS};
 use crate::net;
 use crate::physics::{rest_nodes, Look, NODES, POINTS, SPECS};
 use crate::render::{CarView, Renderer, Scene, PAINTS, WHEELS};
+use crate::track::MAPS;
 use crate::ui::{Ui, DIM, YELLOW};
 use macroquad::prelude::*;
 use std::net::SocketAddr;
@@ -20,6 +21,8 @@ pub struct App {
     pub look: Look,
     pub fullscreen: bool,
     pub controls: Controls,
+    /// Circuit des parties hébergées, indice dans MAPS.
+    pub map: u8,
 }
 
 /// Garage et paramètres sont gardés d'une partie à l'autre.
@@ -41,6 +44,10 @@ fn save(file: &str, text: String) {
 
 pub fn load_look() -> Look {
     parse_look(&load("garage.txt"))
+}
+
+pub fn load_map() -> u8 {
+    load("circuit.txt").trim().parse().ok().filter(|m| (*m as usize) < MAPS.len()).unwrap_or(0)
 }
 
 fn parse_look(text: &str) -> Look {
@@ -210,12 +217,12 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         draw_rectangle(0.0, 0.0, 500.0 * k, screen_height(), PANEL);
         draw_rectangle(500.0 * k, 0.0, 3.0 * k, screen_height(), YELLOW);
         ui.text(&ui.bold, "MINIBEAM", (48.0, 92.0), 78.0, 0.0, WHITE);
-        ui.text(&ui.medium, "Circuit de Nevers Magny-Cours", (52.0, 122.0), 23.0, 0.0, YELLOW);
+        ui.text(&ui.medium, MAPS[app.map as usize].1, (52.0, 122.0), 23.0, 0.0, YELLOW);
 
         let spec = &SPECS[app.look.model as usize];
         let plain = |s: &str| (s.to_string(), None);
         let labels = match page {
-            Page::Main => vec![plain("Jouer (héberge une partie)"), plain("Rejoindre un ami"), plain("Garage"), plain("Options"), plain("Quitter")],
+            Page::Main => vec![plain("Jouer (héberge une partie)"), ("Circuit".into(), Some(MAPS[app.map as usize].0.into())), plain("Rejoindre un ami"), plain("Garage"), plain("Options"), plain("Quitter")],
             Page::Join => vec![plain("Se connecter"), plain("Retour")],
             Page::Garage => vec![
                 ("Voiture".into(), Some(spec.name.into())),
@@ -266,7 +273,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             Page::Main | Page::Settings => {}
         }
         if matches!(page, Page::Main | Page::Join) {
-            ui.text(&ui.medium, &format!("{}  ·  {}", spec.name, PAINTS[app.look.paint as usize].0), (50.0, 520.0), 21.0, 0.0, DIM);
+            ui.text(&ui.medium, &format!("{}  ·  {}", spec.name, PAINTS[app.look.paint as usize].0), (50.0, 575.0), 21.0, 0.0, DIM);
         }
         ui.text(&ui.medium, &error, (50.0, 625.0), 20.0, 0.0, Color::new(1.0, 0.45, 0.4, 1.0));
         ui.text(&ui.medium, concat!("Flèches + Entrée, ou souris  ·  version ", env!("CARGO_PKG_VERSION")), (50.0, 672.0), 17.0, 0.0, DIM);
@@ -310,6 +317,12 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             if step != 0 {
                 app.set(selected, step);
             }
+        } else if page == Page::Main && selected == 1 {
+            if step != 0 {
+                app.map = (app.map as i32 + step).rem_euclid(MAPS.len() as i32) as u8;
+                save("circuit.txt", app.map.to_string());
+                app.audio.play(Sound::Click, 0.6);
+            }
         } else if page == Page::Garage && selected < 3 {
             if step != 0 {
                 let cycle = |v: &mut u8, n: usize| *v = (*v as i32 + step).rem_euclid(n as i32) as u8;
@@ -327,17 +340,20 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             let target = match (page, selected) {
                 (Page::Main, 0) => Some("host"),
                 (Page::Join, 0) => Some(ip.as_str()),
-                (Page::Main, 4) => return None,
+                (Page::Main, 5) => return None,
                 _ => None,
             };
+            if target == Some("host") {
+                net::HOST_MAP.store(app.map, Ordering::Relaxed);
+            }
             match target.map(connect) {
                 Some(Ok(addr)) => return Some(addr),
                 Some(Err(e)) => error = e,
                 None => {
                     error.clear();
                     (page, selected) = match (page, selected) {
-                        (Page::Main, 1) => (Page::Join, 0),
-                        (Page::Main, 2) => (Page::Garage, 0),
+                        (Page::Main, 2) => (Page::Join, 0),
+                        (Page::Main, 3) => (Page::Garage, 0),
                         (Page::Main, _) => (Page::Settings, 0),
                         (Page::Settings, KEYS) => (Page::Keys, 0),
                         (Page::Keys, row) if row < ACTIONS.len() => {

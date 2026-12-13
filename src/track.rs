@@ -1,14 +1,37 @@
-//! Circuit de Nevers Magny-Cours : relief, nature du sol et obstacles.
-//! Les fichiers viennent de tools/build_track.py (OpenStreetMap et IGN).
+//! Circuits : relief, nature du sol et obstacles.
+//! Les fichiers de Magny-Cours viennent de tools/build_track.py (OpenStreetMap et IGN).
 
 use crate::physics::Obb;
 use macroquad::math::{vec3, Mat3, Vec3};
 use macroquad::texture::Image;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
 pub static TRACK: LazyLock<Track> = LazyLock::new(Track::load);
-pub static SURFACE_PNG: &[u8] = include_bytes!("../assets/surface.png");
-pub static ALONG_PNG: &[u8] = include_bytes!("../assets/along.png");
+pub static TOUGE: LazyLock<Track> = LazyLock::new(crate::touge::build);
+
+/// Nom et description de chaque circuit ; l'indice circule sur le réseau.
+pub const MAPS: [(&str, &str); 2] =
+    [("Magny-Cours", "Circuit de Nevers Magny-Cours"), ("Col de Kazemori", "Descente de montagne, épingles et forêt")];
+
+pub fn get(map: u8) -> &'static Track {
+    if map == 0 { &TRACK } else { &TOUGE }
+}
+
+/// Circuit affiché par ce joueur : celui de l'hôte.
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+pub fn current_map() -> u8 {
+    CURRENT.load(Ordering::Relaxed)
+}
+
+pub fn set_current_map(map: u8) {
+    CURRENT.store(map, Ordering::Relaxed);
+}
+
+pub fn current() -> &'static Track {
+    get(current_map())
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Surface {
@@ -35,14 +58,18 @@ pub struct Track {
     /// Nombre de points du relief en x et en z ; 0 = sol plat infini (tests).
     pub size: (usize, usize),
     pub cell: f32,
-    heights: Vec<f32>,
-    surface: Vec<u8>,
-    kerb: Vec<u8>,
+    pub heights: Vec<f32>,
+    /// Cartes RGBA de 1 m par pixel, lues aussi par le shader du terrain.
+    pub surface: Vec<u8>,
+    pub kerb: Vec<u8>,
     pub boxes: Vec<Obb>,
     /// Places de départ : position au sol et cap.
     pub grid: Vec<(Vec3, f32)>,
     /// Abscisse de la ligne de départ, en mètres.
     pub start: f32,
+    /// Col de montagne : milieu de la route, un point par mètre (vide à Magny-Cours).
+    pub line: Vec<Vec3>,
+    pub decor: Option<crate::touge::Decor>,
 }
 
 impl Track {
@@ -61,17 +88,26 @@ impl Track {
             .collect();
         let grid = take(8 * 4).chunks_exact(4).map(|g| (vec3(g[0], g[1], g[2]), g[3])).collect();
         let start = take(1)[0];
-        let image = |png| Image::from_file_with_format(png, None).expect("carte de surface").bytes;
+        let image = |png: &[u8]| Image::from_file_with_format(png, None).expect("carte de surface").bytes;
         Track {
             size: (size[0], size[1]),
             cell,
             heights,
-            surface: image(SURFACE_PNG),
-            kerb: image(ALONG_PNG),
+            surface: image(include_bytes!("../assets/surface.png")),
+            kerb: image(include_bytes!("../assets/along.png")),
             boxes,
             grid,
             start,
+            ..Default::default()
         }
+    }
+
+    /// Au col, une voiture sortie de la route ne peut pas remonter : où la reposer, et dans quel sens.
+    pub fn rescue(&self, at: Vec3) -> Option<(Vec3, f32)> {
+        let gap = |p: &Vec3| p.distance_squared(at);
+        let i = (0..self.line.len()).min_by(|a, b| gap(&self.line[*a]).total_cmp(&gap(&self.line[*b])))?;
+        let (from, to) = (self.line[i.saturating_sub(1)], self.line[(i + 1).min(self.line.len() - 1)]);
+        (self.surface(at.x, at.z) != Surface::Asphalt).then(|| (self.line[i], (to.x - from.x).atan2(to.z - from.z)))
     }
 
     #[cfg(test)]

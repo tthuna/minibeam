@@ -10,6 +10,7 @@ mod net;
 mod physics;
 mod render;
 mod shaders;
+mod touge;
 mod track;
 mod ui;
 
@@ -23,7 +24,7 @@ use physics::*;
 use render::{CarView, Renderer, Scene};
 use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
-use track::{Surface, TRACK};
+use track::Surface;
 use ui::{Ui, YELLOW};
 
 /// Retard d'affichage, en ticks, pour absorber la gigue réseau.
@@ -107,7 +108,7 @@ impl Replay {
         (0..4)
             .filter_map(|w| {
                 let center = view.points[NODES + w];
-                let (floor, _) = TRACK.ground(center.x, center.z);
+                let (floor, _) = track::current().ground(center.x, center.z);
                 if center.y - floor > WHEEL_RADIUS + 0.08 {
                     return None;
                 }
@@ -116,7 +117,7 @@ impl Replay {
                 let sideways = v.dot(up.cross(fwd)).abs();
                 let locked = if handbrake && w < 2 { (v.length() / 8.0).min(1.0) } else { 0.0 };
                 let slip = ((sideways - 1.2) / 4.0).clamp(0.0, 1.0).max(locked);
-                let surface = TRACK.surface(center.x, center.z);
+                let surface = track::current().surface(center.x, center.z);
                 Some(Contact { car: id, wheel: w, center, velocity: v, slip, surface })
             })
             .collect()
@@ -206,6 +207,12 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
                 replays = Default::default();
                 latest = 0;
             }
+            if s.map != track::current_map() {
+                // L'hôte a choisi un autre circuit : fumée et traces n'y ont plus leur place.
+                track::set_current_map(s.map);
+                replays = Default::default();
+                effects = Effects::default();
+            }
             me = s.you;
             latest = latest.max(s.tick);
             last_packet = get_time();
@@ -260,7 +267,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             if !(eye.distance(target) < 25.0) {
                 eye = wanted;
             }
-            eye.y = eye.y.max(TRACK.ground(eye.x, eye.z).0 + 0.5);
+            eye.y = eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.5);
             let sprites = effects.sprites(eye, dt);
             let fov = 0.95 + (speed / 70.0).min(1.0) * 0.25;
             app.renderer.draw(&Scene { garage: false, eye, target, fov, cars: &cars, sprites: &sprites });
@@ -298,7 +305,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
 
 fn window() -> Conf {
     Conf {
-        window_title: "MiniBeam - Magny-Cours".into(),
+        window_title: "MiniBeam".into(),
         window_width: 1280,
         window_height: 720,
         sample_count: 4,
@@ -312,10 +319,11 @@ async fn main() {
     // Deux images : la première peut être affichée avant que la fenêtre ait sa taille.
     for _ in 0..2 {
         clear_background(Color::new(0.02, 0.035, 0.07, 1.0));
-        ui.text(&ui.bold, "Chargement de Magny-Cours...", (50.0, 120.0), 46.0, 0.0, WHITE);
+        ui.text(&ui.bold, "Chargement des circuits...", (50.0, 120.0), 46.0, 0.0, WHITE);
         next_frame().await;
     }
-    let mut app = App { renderer: Renderer::new(), audio: Audio::new(), ui, look: menu::load_look(), fullscreen: false, controls: Controls::default() };
+    let mut app = App { renderer: Renderer::new(), audio: Audio::new(), ui, look: menu::load_look(), fullscreen: false, controls: Controls::default(), map: menu::load_map() };
+    net::HOST_MAP.store(app.map, std::sync::atomic::Ordering::Relaxed);
     app.load_settings();
     let mut error = String::new();
     // Argument facultatif : "host" ou une adresse IP, pour sauter le menu une fois.

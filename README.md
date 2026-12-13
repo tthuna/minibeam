@@ -1,6 +1,6 @@
 # MiniBeam
 
-Petit jeu de voitures à carrosserie déformable, en multijoueur, sur le circuit de Nevers Magny-Cours. Windows 10 ou 11.
+Petit jeu de voitures à carrosserie déformable, en multijoueur, sur le circuit de Nevers Magny-Cours et au col de Kazemori, une descente de montagne imaginaire. Windows 10 ou 11.
 
 **[Télécharger le lanceur](https://github.com/tthuna/minibeam/releases/latest/download/MiniBeam-Launcher.exe)** : il installe le jeu et le garde à jour.
 
@@ -13,6 +13,10 @@ Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte cho
 Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `Échap` pour le menu.
 
 Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte un rapport et `A` rétrograde ; la marche arrière reste sur la touche de frein, à l'arrêt.
+
+## Circuits
+
+La ligne **Circuit** du menu choisit où se joue la partie hébergée ; les joueurs qui la rejoignent suivent l'hôte. Au col, réparer une voiture tombée en contrebas la repose sur la route.
 
 ## Développement
 

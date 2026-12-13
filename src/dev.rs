@@ -22,6 +22,13 @@ pub fn view() -> f32 {
     (number("MINIBEAM_VIEW").unwrap_or(0) as f32).to_radians()
 }
 
+/// Départ au mètre MINIBEAM_SPOT du col, pour photographier un virage.
+pub fn spot(track: &crate::track::Track) -> Option<(Vec3, f32)> {
+    let i = number("MINIBEAM_SPOT")? as usize;
+    let (p, q) = (*track.line.get(i)?, *track.line.get(i + 2)?);
+    Some((p, (q.x - p.x).atan2(q.z - p.z)))
+}
+
 pub fn shot() {
     static FRAME: AtomicU32 = AtomicU32::new(0);
     let Ok(path) = var("MINIBEAM_SHOT") else { return };

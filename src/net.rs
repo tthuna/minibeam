@@ -2,19 +2,23 @@
 //! envoie ses touches et reçoit la position des nœuds de chaque voiture.
 
 use crate::physics::{Car, Look, Sim, GEARS, POINTS, RESET, SPECS, TICK};
-use crate::track::TRACK;
+use crate::track::{self, MAPS};
 use macroquad::math::{vec3, Vec3};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MB4";
-/// Magie, joueur, voiture, tick, braquage, touches, rapport, apparence
-const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 3;
+const MAGIC: &[u8; 3] = b"MB5";
+/// Magie, joueur, voiture, tick, braquage, touches, rapport, circuit, apparence
+const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 3;
 const SNAPSHOT_LEN: usize = HEADER + 12 + POINTS * 6;
+
+/// Circuit de la partie hébergée ici ; le changer remet tout le monde au départ.
+pub static HOST_MAP: AtomicU8 = AtomicU8::new(0);
 
 pub struct Snapshot {
     /// Voiture du joueur qui reçoit ce paquet.
@@ -25,18 +29,19 @@ pub struct Snapshot {
     pub keys: u8,
     /// 0 : boîte automatique ; sinon rapport choisi.
     pub gear: u8,
+    pub map: u8,
     pub look: Look,
     pub points: [Vec3; POINTS],
 }
 
-fn encode(you: usize, id: usize, tick: u32, car: &Car) -> Vec<u8> {
+fn encode(you: usize, id: usize, tick: u32, map: u8, car: &Car) -> Vec<u8> {
     let points = car.points();
     let mut out = Vec::with_capacity(SNAPSHOT_LEN);
     out.extend(MAGIC);
     out.extend([you as u8, id as u8]);
     out.extend(tick.to_le_bytes());
     out.extend(car.steer.to_le_bytes());
-    out.extend([car.keys, car.gear, car.look.model, car.look.paint, car.look.wheels]);
+    out.extend([car.keys, car.gear, map, car.look.model, car.look.paint, car.look.wheels]);
     for v in points[0].to_array() {
         out.extend(v.to_le_bytes());
     }
@@ -74,7 +79,8 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
         steer: float(9),
         keys: b[13],
         gear: b[14].min(GEARS),
-        look: look(&b[15..18])?,
+        map: Some(b[15]).filter(|m| (*m as usize) < MAPS.len())?,
+        look: look(&b[16..19])?,
         points: std::array::from_fn(|p| {
             let i = HEADER + 12 + p * 6;
             origin + vec3(mm(i), mm(i + 2), mm(i + 4))
@@ -109,12 +115,24 @@ pub fn start_host(port: u16) -> std::io::Result<()> {
 }
 
 fn serve(socket: UdpSocket) {
-    let mut sim = Sim { track: &TRACK, cars: (0..MAX_PLAYERS).map(|_| None).collect() };
+    let mut map = HOST_MAP.load(Ordering::Relaxed);
+    let mut sim = Sim { track: track::get(map), cars: (0..MAX_PLAYERS).map(|_| None).collect() };
     let mut clients: [Option<(SocketAddr, Instant)>; MAX_PLAYERS] = [None; MAX_PLAYERS];
     let period = Duration::from_secs_f32(TICK);
     let mut next = Instant::now();
     let mut tick = 0u32;
     loop {
+        let wanted = HOST_MAP.load(Ordering::Relaxed);
+        if wanted != map {
+            map = wanted;
+            sim.track = track::get(map);
+            let looks: Vec<_> = sim.cars.iter_mut().map(|c| c.take().map(|c| c.look)).collect();
+            for (slot, look) in looks.into_iter().enumerate() {
+                if let Some(look) = look {
+                    sim.spawn_at_start(slot, look);
+                }
+            }
+        }
         receive(&socket, |data, from| {
             let Some(&[keys, gear, ref rest @ ..]) = data.strip_prefix(MAGIC) else { return };
             let Some(look) = look(rest) else { return };
@@ -146,7 +164,7 @@ fn serve(socket: UdpSocket) {
             let Some((addr, _)) = client else { continue };
             for (id, car) in sim.cars.iter().enumerate() {
                 if let Some(car) = car {
-                    let _ = socket.send_to(&encode(you, id, tick, car), addr);
+                    let _ = socket.send_to(&encode(you, id, tick, map, car), addr);
                 }
             }
         }
@@ -165,6 +183,7 @@ fn serve(socket: UdpSocket) {
 mod tests {
     use super::*;
     use crate::physics::THROTTLE;
+    use crate::track::{TOUGE, TRACK};
 
     #[test]
     fn two_clients_see_each_other_drive_over_udp() {
@@ -199,5 +218,18 @@ mod tests {
         assert_eq!((get(1, driver).keys, get(1, driver).gear), (THROTTLE, 2));
         assert_eq!(get(0, 1 - driver).gear, 0);
         assert!(decode(b"MB2").is_none());
+
+        // L'hôte change de circuit : chacun repart de la grille du col.
+        assert_eq!(get(1, driver).map, 0);
+        HOST_MAP.store(1, Ordering::Relaxed);
+        let mut latest = None;
+        for _ in 0..90 {
+            send_keys(&sockets[1], host, 0, 0, Look::default());
+            receive(&sockets[1], |d, _| latest = decode(d).filter(|s| s.car == s.you).or(latest.take()));
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let s = latest.unwrap();
+        assert_eq!(s.map, 1);
+        assert!(crate::physics::center(&s.points).distance(TOUGE.grid[s.you].0) < 1.5);
     }
 }

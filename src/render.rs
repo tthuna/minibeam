@@ -2,7 +2,7 @@
 
 use crate::physics::{center, forward, rest_nodes, wheel_frame, Look, NODES, POINTS, SPECS};
 use crate::shaders;
-use crate::track::{ALONG_PNG, SURFACE_PNG, TRACK};
+use crate::track::{self, Track, MAPS};
 use macroquad::miniquad::*;
 use macroquad::prelude::{get_internal_gl, vec3, vec4, Color, Image, Mat3, Mat4, Vec2, Vec3, Vec4};
 
@@ -126,6 +126,14 @@ struct Mesh {
     groups: Vec<(u32, i32, i32)>,
 }
 
+/// Ce qui change d'un circuit à l'autre.
+struct Place {
+    scenery: Mesh,
+    terrain: Mesh,
+    /// Cartes de surface et d'abscisse.
+    maps: [TextureId; 2],
+}
+
 pub struct Renderer {
     object: Pipeline,
     object_shadow: Pipeline,
@@ -139,9 +147,8 @@ pub struct Renderer {
     garage_env: TextureId,
     scenery_textures: Vec<TextureId>,
     ground_textures: Vec<TextureId>,
-    scenery: Mesh,
+    places: Vec<Place>,
     garage: Mesh,
-    terrain: Mesh,
     screen: Mesh,
     sprites: Mesh,
     cars: Vec<(Mesh, TextureId)>,
@@ -182,19 +189,24 @@ fn pipeline(
 }
 
 /// Texture répétée avec mipmaps et filtrage anisotrope ; `exact` : données lues au texel près.
-fn texture(ctx: &mut dyn RenderingBackend, bytes: &[u8], exact: bool) -> TextureId {
+fn texture(ctx: &mut dyn RenderingBackend, bytes: &[u8]) -> TextureId {
+    let exact = false;
     let image = if bytes.is_empty() {
         Image::gen_image_color(1, 1, Color::new(1.0, 1.0, 1.0, 1.0))
     } else {
         Image::from_file_with_format(bytes, None).expect("texture embarquée")
     };
+    raw_texture(ctx, (image.width as u32, image.height as u32), &image.bytes, exact)
+}
+
+fn raw_texture(ctx: &mut dyn RenderingBackend, (width, height): (u32, u32), rgba: &[u8], exact: bool) -> TextureId {
     let filter = if exact { FilterMode::Nearest } else { FilterMode::Linear };
     let id = ctx.new_texture(
         TextureAccess::Static,
-        TextureSource::Bytes(&image.bytes),
+        TextureSource::Bytes(rgba),
         TextureParams {
-            width: image.width as u32,
-            height: image.height as u32,
+            width,
+            height,
             format: TextureFormat::RGBA8,
             wrap: if exact { TextureWrap::Clamp } else { TextureWrap::Repeat },
             min_filter: filter,
@@ -247,12 +259,37 @@ fn load_mesh(ctx: &mut dyn RenderingBackend, b: &[u8]) -> Mesh {
     upload(ctx, &v, &i, groups)
 }
 
-fn terrain_mesh(ctx: &mut dyn RenderingBackend) -> Mesh {
-    let (w, h) = TRACK.size;
+/// Décor calculé : des quadrilatères rangés par texture.
+fn decor_mesh(ctx: &mut dyn RenderingBackend, decor: &crate::touge::Decor) -> Mesh {
+    let (mut v, mut idx, mut groups) = (Vec::new(), Vec::<u32>::new(), Vec::new());
+    for (texture, quads) in &decor.groups {
+        let (first, base) = (idx.len() as i32, v.len() as u32);
+        v.extend_from_slice(quads);
+        idx.extend((0..quads.len() as u32 / 4).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| base + q * 4 + k)));
+        groups.push((*texture, first, idx.len() as i32 - first));
+    }
+    upload(ctx, &v, &idx, groups)
+}
+
+fn load_place(ctx: &mut dyn RenderingBackend, track: &Track) -> Place {
+    let (hx, hz) = track.half();
+    let size = ((hx * 2.0) as u32, (hz * 2.0) as u32);
+    Place {
+        scenery: match &track.decor {
+            Some(decor) => decor_mesh(ctx, decor),
+            None => load_mesh(ctx, asset!("models/scenery.mesh")),
+        },
+        terrain: terrain_mesh(ctx, track),
+        maps: [raw_texture(ctx, size, &track.surface, true), raw_texture(ctx, size, &track.kerb, true)],
+    }
+}
+
+fn terrain_mesh(ctx: &mut dyn RenderingBackend, track: &Track) -> Mesh {
+    let (w, h) = track.size;
     let normal = |i: usize, j: usize| {
-        let y = |i: usize, j: usize| TRACK.point(i.min(w - 1), j.min(h - 1)).y;
+        let y = |i: usize, j: usize| track.point(i.min(w - 1), j.min(h - 1)).y;
         let (dx, dz) = (y(i + 1, j) - y(i.saturating_sub(1), j), y(i, j + 1) - y(i, j.saturating_sub(1)));
-        vec3(-dx, 2.0 * TRACK.cell, -dz).normalize()
+        vec3(-dx, 2.0 * track.cell, -dz).normalize()
     };
     let vertex = |pos: Vec3, n: Vec3| Vertex {
         pos,
@@ -263,7 +300,7 @@ fn terrain_mesh(ctx: &mut dyn RenderingBackend) -> Mesh {
     let (mut v, mut idx) = (Vec::new(), Vec::new());
     for j in 0..h {
         for i in 0..w {
-            v.push(vertex(TRACK.point(i, j), normal(i, j)));
+            v.push(vertex(track.point(i, j), normal(i, j)));
         }
     }
     for j in 0..h - 1 {
@@ -283,7 +320,7 @@ fn terrain_mesh(ctx: &mut dyn RenderingBackend) -> Mesh {
         .collect();
     let base = v.len() as u32;
     for &(i, j) in &border {
-        let p = TRACK.point(i, j);
+        let p = track.point(i, j);
         let out = vec3(p.x, 0.0, p.z).normalize() * 3000.0;
         v.push(vertex(p, Vec3::Y));
         v.push(vertex(vec3(p.x + out.x, p.y * 0.5, p.z + out.z), Vec3::Y));
@@ -356,8 +393,7 @@ impl Renderer {
         let shadow_color = ctx.new_render_texture(target(TextureFormat::RGBA8));
         let shadow_pass = ctx.new_render_pass(shadow_color, Some(shadow_map));
 
-        let mut ground_textures = vec![texture(ctx, SURFACE_PNG, true), texture(ctx, ALONG_PNG, true)];
-        ground_textures.extend(GROUND.map(|b| texture(ctx, b, false)));
+        let ground_textures = GROUND.map(|b| texture(ctx, b)).to_vec();
         let corner = |x: f32, y: f32| Vertex { pos: vec3(x, y, 1.0), uv: Vec2::ZERO, normal: [0; 4], color: [0; 4] };
         let triangle = [corner(-1.0, -1.0), corner(3.0, -1.0), corner(-1.0, 3.0)];
         let quads: Vec<u32> = (0..MAX_SPRITES as u32).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| q * 4 + k)).collect();
@@ -370,23 +406,26 @@ impl Renderer {
             sprite_pipeline,
             shadow_pass,
             shadow_map,
-            white: texture(ctx, &[], false),
-            sky: texture(ctx, asset!("textures/sky.jpg"), false),
-            garage_env: texture(ctx, asset!("textures/garage_env.jpg"), false),
-            scenery_textures: SCENERY.iter().map(|b| texture(ctx, b, false)).collect(),
+            white: texture(ctx, &[]),
+            sky: texture(ctx, asset!("textures/sky.jpg")),
+            garage_env: texture(ctx, asset!("textures/garage_env.jpg")),
+            scenery_textures: SCENERY.iter().map(|b| texture(ctx, b)).collect(),
             ground_textures,
-            scenery: load_mesh(ctx, asset!("models/scenery.mesh")),
+            places: (0..MAPS.len() as u8).map(|m| load_place(ctx, track::get(m))).collect(),
             garage: load_mesh(ctx, asset!("models/garage.mesh")),
-            terrain: terrain_mesh(ctx),
             screen: upload(ctx, &triangle, &[0, 1, 2], vec![(0, 0, 3)]),
             sprites: Mesh {
                 vertices: ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, room),
                 indices: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&quads)),
                 groups: vec![],
             },
-            cars: CARS.iter().map(|(m, t)| (load_mesh(ctx, m), texture(ctx, t, false))).collect(),
+            cars: CARS.iter().map(|(m, t)| (load_mesh(ctx, m), texture(ctx, t))).collect(),
             rims: RIMS.iter().map(|m| load_mesh(ctx, m)).collect(),
         }
+    }
+
+    fn place(&self) -> &Place {
+        &self.places[track::current_map() as usize]
     }
 
     pub fn draw(&self, scene: &Scene) {
@@ -441,6 +480,8 @@ impl Renderer {
         if !scene.garage {
             ctx.apply_pipeline(&self.terrain_pipeline);
             let mut images = vec![self.shadow_map, envmap];
+            let (place, track) = (self.place(), track::current());
+            images.extend(place.maps);
             images.extend(&self.ground_textures);
             let mut cars = [Vec4::ZERO; 16];
             for (slot, car) in cars.chunks_exact_mut(2).zip(scene.cars) {
@@ -448,14 +489,14 @@ impl Renderer {
                 slot[0] = center(&car.points).extend(1.0);
                 slot[1] = Vec2::new(f.x, f.z).normalize_or_zero().extend(0.0).extend(0.0);
             }
-            let (hx, hz) = TRACK.half();
+            let (hx, hz) = track.half();
             let uniforms = TerrainUniforms {
                 frame: frame(camera, Mat4::IDENTITY),
                 opts: Vec4::ZERO,
-                map: vec4(hx, hz, TRACK.start, 0.0),
+                map: vec4(hx, hz, track.start, !track.line.is_empty() as u8 as f32),
                 cars,
             };
-            draw_mesh(ctx, &self.terrain, &uniforms, |_| images.clone());
+            draw_mesh(ctx, &place.terrain, &uniforms, |_| images.clone());
         }
         if !scene.sprites.is_empty() {
             ctx.apply_pipeline(&self.sprite_pipeline);
@@ -495,7 +536,7 @@ impl Renderer {
         };
         // Dans le garage, le plafond cacherait la lumière.
         if !(scene.garage && shadow) {
-            let place = if scene.garage { &self.garage } else { &self.scenery };
+            let place = if scene.garage { &self.garage } else { &self.place().scenery };
             draw_mesh(ctx, place, &uniforms, |t| vec![self.scenery_textures[t as usize], shadow_map, envmap]);
         }
         for car in scene.cars {
