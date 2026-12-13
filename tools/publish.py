@@ -21,7 +21,8 @@ def main():
     if len(sys.argv) != 2 or not sys.argv[1].strip() or "\n" in sys.argv[1]:
         sys.exit(__doc__)
     notes = sys.argv[1].strip()
-    version = re.search(r'^version = "(\d+\.\d+\.\d+)"', (ROOT / "Cargo.toml").read_text("utf8"), re.M)[1]
+    # Cargo impose un tiret avant la lettre de révision : « 0.5.1-b » est publiée « 0.5.1b ».
+    version = "".join(re.search(r'^version = "(\d+\.\d+\.\d+)(?:-([a-z]))?"', (ROOT / "Cargo.toml").read_text("utf8"), re.M).groups(""))
     path = ROOT / "versions.txt"
     before = path.read_text("utf8") if path.exists() else ""
     if any(line.startswith(version + " ") for line in before.splitlines()):
@@ -58,7 +59,7 @@ def main():
     listing.write_text(f"launcher {number} {launcher.stat().st_size} {digest}\n"
                        f"{version} {game.stat().st_size} {datetime.date.today()} {notes}\n{games}", "utf8")
     run("gh", "release", "create", f"v{version}", str(game), str(launcher), str(listing),
-        "--repo", REPO, "--title", f"MiniBeam {version}", "--notes", notes)
+        "--repo", REPO, "--title", f"MiniBeam {version}", "--notes", notes, "--latest")
     shutil.copy(listing, path)  # après coup : un échec de publication ne laisse pas de version fantôme
 
 

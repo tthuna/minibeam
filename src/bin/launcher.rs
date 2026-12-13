@@ -20,13 +20,14 @@ use ui::{Ui, DIM, YELLOW};
 const SOURCE: &str = "https://github.com/tthuna/minibeam/releases";
 const EXE: &str = "MiniBeam.exe";
 /// À augmenter à chaque changement du lanceur : les anciens se remplacent d'eux-mêmes.
-const LAUNCHER: u32 = 1;
+const LAUNCHER: u32 = 2;
 const LAUNCHER_EXE: &str = "MiniBeam-Launcher.exe";
 /// Passé au lanceur fraîchement remplacé, pour ne jamais tourner en boucle.
 const UPDATED: &str = "--updated";
 const VISIBLE: usize = 5;
 
-type Id = [u32; 3];
+/// Trois nombres, puis la lettre de révision : 0 sans lettre, 1 pour « a », 2 pour « b »...
+type Id = [u32; 4];
 
 struct Version {
     id: Id,
@@ -43,12 +44,16 @@ enum Event {
 }
 
 fn label(id: Id) -> String {
-    format!("{}.{}.{}", id[0], id[1], id[2])
+    let letter = char::from_digit(id[3] + 9, 36).filter(|_| id[3] > 0);
+    format!("{}.{}.{}{}", id[0], id[1], id[2], letter.map(String::from).unwrap_or_default())
 }
 
-/// Trois nombres seulement : le texte vient du réseau et finit dans un chemin de fichier.
+/// Trois nombres et au plus une lettre minuscule : le texte vient du réseau et finit dans un chemin de fichier.
 fn parse_id(s: &str) -> Option<Id> {
-    let parts: Vec<u32> = s.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    let letter = s.chars().last().filter(char::is_ascii_lowercase);
+    let numbers = if letter.is_some() { &s[..s.len() - 1] } else { s };
+    let mut parts: Vec<u32> = numbers.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    parts.push(letter.map_or(0, |c| c as u32 - 'a' as u32 + 1));
     parts.try_into().ok()
 }
 
@@ -346,8 +351,15 @@ mod tests {
     #[test]
     fn list_is_sorted_and_rejects_hostile_lines() {
         let list = parse_list("0.2.0 10 2026-12-12 Magny-Cours\r\n../../x 5 d n\n0.10.0 7 2026-12-13\n1.2 3 d\n\n");
-        assert_eq!(list.iter().map(|v| v.id).collect::<Vec<_>>(), [[0, 10, 0], [0, 2, 0]]);
+        assert_eq!(list.iter().map(|v| v.id).collect::<Vec<_>>(), [[0, 10, 0, 0], [0, 2, 0, 0]]);
         assert_eq!((list[1].size, list[1].notes.as_str()), (10, "Magny-Cours"));
+    }
+
+    #[test]
+    fn a_letter_marks_a_revision_newer_than_the_bare_number() {
+        let list = parse_list("0.5.1 1 d n\n0.5.2 1 d n\n0.5.1b 1 d n\n0.5.1bb 1 d n\n0.5.b 1 d n\n0.5.1B 1 d n\nb 1 d n\n");
+        assert_eq!(list.iter().map(|v| label(v.id)).collect::<Vec<_>>(), ["0.5.2", "0.5.1b", "0.5.1"]);
+        assert_eq!(parse_id("0.5.1z").map(label).as_deref(), Some("0.5.1z"));
     }
 
     #[test]
@@ -371,11 +383,11 @@ mod tests {
             }
         });
         let dir = std::env::temp_dir().join(format!("minibeam-test-{}", std::process::id()));
-        assert!(install(&source, &dir, [0, 1, 0], 99).unwrap_err().contains("incomplet"));
+        assert!(install(&source, &dir, [0, 1, 0, 0], 99).unwrap_err().contains("incomplet"));
         assert!(installed(&dir).is_empty() && !dir.join("0.1.0").exists());
-        install(&source, &dir, [0, 1, 0], 4).unwrap();
-        assert_eq!(installed(&dir), [[0, 1, 0]]);
-        remove(&dir, [0, 1, 0]).unwrap();
+        install(&source, &dir, [0, 1, 0, 0], 4).unwrap();
+        assert_eq!(installed(&dir), [[0, 1, 0, 0]]);
+        remove(&dir, [0, 1, 0, 0]).unwrap();
         assert!(installed(&dir).is_empty());
         fs::remove_dir(&dir).unwrap();
     }
