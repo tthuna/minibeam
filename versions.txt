@@ -1,4 +1,5 @@
 launcher 1 1358848 85f383fcab3b4e3a
+0.5.1 92806075 2026-12-12 Suspensions et différentiels propres à chaque voiture, gommes Hard à Hyper-soft, couple avant variable sur les GT-R, plus de traces de pneus en virage propre
 0.5.0 88622080 2026-12-13 15 voitures de plus, mont Haruna, Spa, Montréal 1988, Nordschleife et Autobahn, nuit, physique réaliste, boîte manuelle, réglages graphiques, menu pause
 0.4.1 53190656 2026-12-12 Le lanceur se met à jour tout seul
 0.4.0 53190656 2026-12-12 Paramètres (volumes, plein écran) et correction du lancement sur certains PC
