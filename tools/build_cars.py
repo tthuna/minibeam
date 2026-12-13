@@ -73,6 +73,14 @@ def shade(ob, angle=35):
     ob.data.set_sharp_from_angle(angle=math.radians(angle))
 
 
+def outward(ob):
+    """Remet les faces à l'endroit : une caisse très basse peut ressortir retournée, et les découpes s'ajouteraient."""
+    side = sum(p.area * p.normal.dot(p.center) for p in ob.data.polygons)
+    if side < 0:
+        ob.data.flip_normals()
+        ob.data.update()
+
+
 def lower_body(c):
     top, belt, width, bottom = (curve(c[k]) for k in ("top", "belt", "width", "bottom"))
     nose, tail = (lambda y, k=np.array(c[n]): np.interp(y, k[:, 0], k[:, 1]) for n in ("nose", "tail"))
@@ -133,6 +141,7 @@ def lower_body(c):
                   for j in range(len(side) - 1) for i in range(m - 1)]
     ob = to_object("caisse", verts, faces, BODY)
     ob["tex"] = CARTEX
+    outward(ob)
     for wz in (WHEEL_Z, -WHEEL_Z):  # passages de roue
         for s in (1, -1):
             bpy.ops.mesh.primitive_cylinder_add(vertices=72, radius=.385, depth=.42, location=to_bl((s * .80, WHEEL_R - RIDE + .015, wz)),
@@ -140,6 +149,7 @@ def lower_body(c):
             cut = bpy.context.object
             apply(ob, dict(type="BOOLEAN", object=cut, operation="DIFFERENCE", solver="EXACT"))
             bpy.data.objects.remove(cut)
+            outward(ob)
     shade(ob, 32)
     return ob
 

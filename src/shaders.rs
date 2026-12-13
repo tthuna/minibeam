@@ -7,22 +7,30 @@ uniform mat4 light;
 uniform vec4 eye;    // xyz, w : temps
 uniform vec4 sun;    // direction, w : 1 dans le garage
 vec3 display(vec3 c) { return pow((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3(1.0 / 2.2)); }
+uniform vec4 night;  // x : 1 la nuit, y : nombre de voitures dans lamps
 "#;
 
 const LIGHTING: &str = r#"
 uniform sampler2D shadowmap;
 uniform sampler2D envmap;
+// Par voiture : milieu des deux phares et demi-écart ; direction (longueur = éclat) et éclat des feux arrière
+uniform vec4 lamps[16];
 vec3 linear(vec3 c) { return pow(c, vec3(2.2)); }
 vec3 envRaw(vec3 d, float lod) {
     vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415927);
-    return textureLod(envmap, uv, lod).rgb;
+    vec3 c = textureLod(envmap, uv, lod).rgb;
+    if (night.x < 0.5) return c;
+    // Nuit tirée du ciel de jour : bleu sombre, nuages gris
+    float light = dot(c, vec3(0.3, 0.5, 0.2));
+    float cloud = clamp((c.r / max(c.b, 0.01) - 0.55) * 2.2, 0.0, 1.0);
+    return mix(vec3(0.030, 0.043, 0.085), vec3(0.135, 0.155, 0.205), cloud * light * light);
 }
 vec3 env(vec3 d, float lod) {
     vec3 c = linear(envRaw(d, lod));
     // Le panorama est en 8 bits : on redonne de l'énergie aux hautes lumières
     c *= 1.0 + 2.0 * smoothstep(0.6, 1.0, max(c.r, max(c.g, c.b)));
     // Hors du garage, le bas du panorama est une brume : on y met le sol
-    return sun.w > 0.5 ? c : mix(vec3(0.075, 0.085, 0.05), c, smoothstep(-0.06, 0.03, d.y));
+    return sun.w > 0.5 ? c : mix(vec3(0.075, 0.085, 0.05) * (1.0 - 0.93 * night.x), c, smoothstep(-0.06, 0.03, d.y));
 }
 float shadow(vec3 world, vec3 n) {
     vec4 q = light * vec4(world + n * max(0.05, 150.0 / float(textureSize(shadowmap, 0).x)), 1.0);
@@ -36,9 +44,43 @@ float shadow(vec3 world, vec3 n) {
     vec2 edge = 1.0 - smoothstep(vec2(0.42), vec2(0.5), abs(p.xy - 0.5));
     return mix(1.0, lit / 9.0, edge.x * edge.y);
 }
-vec3 sunColor() { return sun.w > 0.5 ? vec3(1.25, 1.22, 1.16) : vec3(3.1, 2.8, 2.4); }
+// Phares et feux arrière de toutes les voitures, pour une surface de normale n
+vec3 beams(vec3 world, vec3 n) {
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < int(night.y); i++) {
+        vec4 a = lamps[i * 2], b = lamps[i * 2 + 1];
+        if (distance(world, a.xyz) > 160.0) continue;
+        float power = length(b.xyz);
+        vec3 dir = b.xyz / max(power, 1e-4);
+        vec3 side = normalize(vec3(dir.z, 0.0, -dir.x));
+        vec3 up = cross(dir, side);
+        for (float s = -1.0; s < 2.0 && power > 0.02; s += 2.0) {
+            vec3 d = world - a.xyz - side * a.w * s;
+            float far = length(d);
+            vec3 l = d / far;
+            float ahead = dot(l, dir);
+            if (ahead < 0.2) continue;
+            float wide = dot(l, side) / ahead - s * 0.03, high = dot(l, up) / ahead;
+            // Feux de croisement : tache vive sous la coupure, large nappe devant, peu de lumière au-dessus
+            float spot = exp(-wide * wide * 22.0) * (0.10 + 0.90 * smoothstep(0.045, -0.015, high));
+            float fill = 0.35 * exp(-wide * wide * 2.6) * smoothstep(0.10, -0.08, high);
+            float facing = smoothstep(-0.02, 0.10, -dot(n, l)) * (0.55 - 0.45 * dot(n, l));
+            total += vec3(1.0, 0.91, 0.74) * power * (spot + fill) * facing * 6.0 / (1.0 + far * far / 1500.0);
+        }
+        if (b.w > 0.0) {
+            // Lueur rouge derrière la voiture ; pour feux seuls (stop), la direction est donnée sans éclat
+            vec3 d = world - (a.xyz - dir * 4.25);
+            float far = dot(d, d);
+            if (power > 0.0 && far < 60.0)
+                total += vec3(1.0, 0.035, 0.02) * b.w * max(0.15 - dot(n, normalize(d)), 0.0) * smoothstep(0.3, -0.5, dot(d, dir)) / (0.6 + far);
+        }
+    }
+    return total;
+}
+vec3 sunColor() { if (night.x > 0.5) return vec3(0.17, 0.21, 0.31); return sun.w > 0.5 ? vec3(1.25, 1.22, 1.16) : vec3(3.1, 2.8, 2.4); }
 vec3 ambient(vec3 n) {
     if (sun.w > 0.5) return env(n, 6.0) * 1.5 + 0.10;
+    if (night.x > 0.5) return vec3(0.055, 0.070, 0.115) * (0.65 + 0.35 * n.y);
     vec3 sky = env(normalize(vec3(n.x, abs(n.y) + 0.25, n.z)), 7.0) * 1.25;
     return mix(vec3(0.13, 0.135, 0.09), sky, n.y * 0.5 + 0.5);
 }
@@ -55,7 +97,8 @@ vec3 finish(vec3 c, vec3 world) {
 "#;
 
 pub const OBJECT_VS: &str = r#"
-uniform vec4 opts;       // x : déformation active, y : frein, z : passe d'ombre
+uniform vec4 opts;       // x : déformation active, y : frein, z : passe d'ombre, w : éclat des phares
+uniform vec4 hinge;      // phares escamotables : charnière (y, z), angle, w : 1 pour percer la carrosserie
 uniform vec4 rest[40];
 uniform vec4 delta[40];
 in vec3 pos;
@@ -70,13 +113,21 @@ centroid out vec3 vNormal;
 centroid out vec2 vUv;
 out vec4 vColor;
 void main() {
-    vec3 p = pos;
+    vec3 p = pos, n = (normal.xyz - 128.0) / 127.0;
+    if (hinge.z != 0.0 && normal.w > 0.5) {
+        // Comme turn() dans lamps.rs
+        float s = sin(hinge.z), c = cos(hinge.z);
+        vec2 q = p.yz - hinge.xy;
+        p.yz = hinge.xy + vec2(q.x * c + q.y * s, q.y * c - q.x * s);
+        n.yz = vec2(n.y * c + n.z * s, n.z * c - n.y * s);
+    }
+    vLocal = p;
     if (opts.x > 0.5) {
         // Chaque sommet suit les nœuds physiques les plus proches
         vec3 sum = vec3(0.0);
         float total = 0.0;
         for (int i = 0; i < 40; i++) {
-            vec3 q = pos - rest[i].xyz;
+            vec3 q = vLocal - rest[i].xyz;
             float w = 1.0 / (dot(q, q) + 0.015);
             w *= w;
             sum += delta[i].xyz * w;
@@ -86,8 +137,7 @@ void main() {
     }
     vWorld = (model * vec4(p, 1.0)).xyz;
     vBent = p;
-    vLocal = pos;
-    vNormal = mat3(model) * ((normal.xyz - 128.0) / 127.0);
+    vNormal = mat3(model) * n;
     vUv = uv;
     vColor = vec4(color.rgb / 255.0, color.a);
     gl_Position = mvp * vec4(p, 1.0);
@@ -97,6 +147,8 @@ void main() {
 pub const OBJECT_FS: &str = r#"
 uniform vec4 opts;
 uniform vec4 paint;      // couleur, w : 1 pour une carrosserie
+uniform vec4 hinge;
+uniform vec4 hole;       // logement des phares escamotables : z puis |x|, minimum et maximum
 uniform sampler2D tex;
 in vec3 vWorld;
 in vec3 vBent;
@@ -109,6 +161,8 @@ void main() {
     vec4 t = texture(tex, vUv);
     int m = int(vColor.a + 0.5);
     if (m == 5 && t.a < 0.4) discard;
+    if (hinge.w > 0.5 && m == 1 && vLocal.z > hole.x && vLocal.z < hole.y && abs(vLocal.x) > hole.z
+        && abs(vLocal.x) < hole.w && vLocal.y > hinge.x - 0.2) discard;
     if (opts.z > 0.5) { frag = vec4(1.0); return; }
 
     vec3 view = normalize(eye.xyz - vWorld);
@@ -137,13 +191,20 @@ void main() {
         mirror = matte ? 0.0 : 1.0;
         if (t.a > 0.4 && t.a < 0.6) { f0 = vec3(0.08); albedo *= 0.5; }
         if (lamp && t.r > 0.45 && t.g < 0.2 && vLocal.z < -1.8)
-            glow = vec3(1.0, 0.03, 0.02) * (opts.y > 0.5 ? 3.0 : 0.15);
-        if (lamp && vLocal.z > 1.7 && t.r > 0.85 && t.b > 0.85 && vLocal.y > 0.22)
-            glow = vec3(0.9, 0.95, 1.0);
+            glow = vec3(1.0, 0.03, 0.02) * (opts.y > 0.5 ? 3.0 : mix(0.12, 0.75, opts.w));
+        if (lamp && vLocal.z > 1.7 && vLocal.y > 0.16 && abs(vLocal.x) > 0.3 && t.r - t.b < 0.1)
+            glow = vec3(1.0, 0.95, 0.82) * smoothstep(0.55, 0.92, t.b) * mix(0.10, 3.2, opts.w);
     } else if (m == 2) { f0 = max(albedo, vec3(0.1)); albedo *= 0.35; rough = 0.35; mirror = 1.0; }
     else if (m == 3) { rough = 0.85; }
-    else if (m == 4) { glow = vColor.rgb * linear(t.rgb) * 2.6; }
-    else if (m == 8) { glow = vec3(1.0, 0.03, 0.02) * (opts.y > 0.5 ? 4.0 : 0.1); }
+    else if (m == 4) {
+        glow = vColor.rgb * linear(t.rgb) * 2.6;
+        // Optique en relief d'une voiture : du verre, tant que les phares sont éteints
+        if (paint.a > 0.5) { glow *= mix(0.05, 1.5 * vColor.r, opts.w); albedo *= 0.55; f0 = vec3(0.10); rough = 0.06; mirror = 1.0; }
+    }
+    else if (m == 8) {
+        bool third = abs(vColor.r - 0.5) < 0.02;        // troisième feu stop : au freinage seulement
+        glow = vec3(1.0, 0.03, 0.02) * (opts.y > 0.5 ? 4.0 : third ? 0.1 : mix(0.1, 0.8, opts.w));
+    }
     else if (m == 9) { f0 = albedo; albedo *= 0.1; rough = 0.08; mirror = 1.0; }
     else if (m == 10) { rough = 0.5; mirror = 0.25; }
     else if (m == 11) { albedo = paint.rgb; rough = 0.04; mirror = 1.0; }
@@ -154,7 +215,7 @@ void main() {
     float lit = shadow(vWorld, m == 5 ? vec3(0.0) : n);
     float ndl = max(dot(n, sun.xyz), 0.0);
     if (m == 5) { albedo *= 0.55; ndl = 0.35 + 0.65 * max(dot(n, sun.xyz) * 0.6 + 0.4, 0.0); lit = 1.0; }
-    vec3 c = albedo * (sunColor() * ndl * lit + ambient(n) * ao);
+    vec3 c = albedo * (sunColor() * ndl * lit + ambient(n) * ao + beams(vWorld, m == 5 ? normalize(view + n * 0.3) : n));
 
     vec3 h = normalize(view + sun.xyz);
     float nv = max(dot(n, view), 0.0);
@@ -167,10 +228,12 @@ void main() {
 "#;
 
 pub const TERRAIN_FS: &str = r#"
-uniform vec4 map;        // demi-étendues x et z, abscisse du départ
+uniform vec4 opts;       // y : cartes en tuiles, z : écart des places de la grille
+uniform vec4 map;        // demi-étendues x et z, abscisse du départ, w : 1 au col de montagne, 2 sur autoroute
 uniform vec4 cars[16];   // position et cap de chaque voiture : occlusion au sol
 uniform sampler2D surfacemap;
 uniform sampler2D alongmap;
+uniform sampler2D tilemap;
 uniform sampler2D asphaltTex;
 uniform sampler2D asphaltNormal;
 uniform sampler2D grassTex;
@@ -180,19 +243,34 @@ uniform sampler2D gravelNormal;
 in vec3 vWorld;
 centroid in vec3 vNormal;
 out vec4 frag;
+// Pixel du circuit vers pixel des cartes ; en tuiles, comme Tiles::pixel dans track.rs
+ivec2 place(ivec2 p) {
+    if (opts.y < 0.5) return clamp(p, ivec2(0), textureSize(surfacemap, 0) - 1);
+    p = clamp(p, ivec2(0), ivec2(map.xy * 2.0) - 1);
+    vec4 t = texelFetch(tilemap, p / 64, 0);
+    int tile = int(t.r * 255.0 + 0.5) * 256 + int(t.g * 255.0 + 0.5);
+    return ivec2(tile % 64, tile / 64) * 64 + p % 64;
+}
 // Interpolation à la main : les distances sont codées sur deux octets
 vec4 surfaceAt(ivec2 p) {
-    vec4 s = texelFetch(surfacemap, clamp(p, ivec2(0), textureSize(surfacemap, 0) - 1), 0);
+    vec4 s = texelFetch(surfacemap, place(p), 0);
     return vec4((s.r * 65280.0 + s.g * 255.0) / 65535.0 * 128.0 - 64.0, (s.ba * 2.0 - 1.0) * 8.0, 0.0);
 }
 vec4 alongAt(ivec2 p) {
-    vec4 s = texelFetch(alongmap, clamp(p, ivec2(0), textureSize(alongmap, 0) - 1), 0);
+    vec4 s = texelFetch(alongmap, place(p), 0);
+    if (opts.y > 0.5) {
+        // Abscisse sur 23 bits, en 1/256 m ; le bit de tête du troisième octet marque les vibreurs
+        float low = floor(s.b * 255.0 + 0.5), kerb = step(128.0, low);
+        return vec4((floor(s.r * 255.0 + 0.5) * 256.0 + floor(s.g * 255.0 + 0.5)) * 0.5 + (low - 128.0 * kerb) / 256.0,
+                    kerb, (s.a * 2.0 - 1.0) * 12.0, 0.0);
+    }
     return vec4((s.r * 65280.0 + s.g * 255.0) / 65535.0 * 8192.0, s.b, (s.a * 2.0 - 1.0) * 12.0, 0.0);
 }
 #define BILINEAR(f, q) mix(mix(f(ivec2(floor(q))), f(ivec2(floor(q)) + ivec2(1, 0)), fract(q).x), mix(f(ivec2(floor(q)) + ivec2(0, 1)), f(ivec2(floor(q)) + ivec2(1, 1)), fract(q).x), fract(q).y)
 float band(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
 void main() {
     vec2 xz = vWorld.xz;
+    float pass = map.w == 1.0 ? 1.0 : 0.0, motorway = map.w == 2.0 ? 1.0 : 0.0;
     vec3 n = normalize(vNormal);
     float grain = texture(grassTex, xz / 37.0).g;       // variations à grande échelle
     float blotch = texture(grassTex, xz / 61.0).g;
@@ -207,6 +285,11 @@ void main() {
     vec3 gravelC = linear(texture(gravelTex, xz / 2.0).rgb), gravelN = texture(gravelNormal, xz / 2.0).xyz;
     vec3 tarC = linear(texture(asphaltTex, xz / 2.7).rgb), tarN = texture(asphaltNormal, xz / 2.7).xyz;
     float bumpiness = 0.9, gloss = 0.0;
+    // Au col : sous-bois plus sombre, et terre à nu dans les pentes raides
+    albedo *= mix(1.0, 0.72, pass);
+    float bare = pass * (1.0 - smoothstep(0.80, 0.90, n.y + (g1.g - 0.35) * 0.12));
+    albedo = mix(albedo, gravelC * vec3(0.26, 0.20, 0.14), bare);
+    bump = mix(bump, gravelN, bare);
 
     if (abs(xz.x) < map.x && abs(xz.y) < map.y) {
         vec2 q = xz + map.xy - 0.5;
@@ -229,19 +312,33 @@ void main() {
             vec4 a = BILINEAR(alongAt, q);
             // Gomme déposée sur la trajectoire
             float streaks = textureLod(grassTex, vec2(a.z / 7.0, a.x / 160.0), 2.0).g;
-            vec3 racing = tar * mix(1.0, 0.35 + 0.7 * streaks, 1.0 - smoothstep(1.2, 4.6, abs(a.z)));
-            float white = band(s.x, -0.27, -0.12, px);
+            vec3 racing = tar * mix(1.0, 0.35 + 0.7 * streaks, (1.0 - motorway) * (1.0 - smoothstep(1.2, 4.6, abs(a.z))));
+            float white = (1.0 - motorway) * band(s.x, -0.27, -0.12, px);
             // Ligne de départ en damier, puis cases de la grille
             float d = a.x - map.z;
             float check = mod(floor(d / 0.4) + floor(a.z / 0.4), 2.0);
             racing = mix(racing, vec3(check * 0.6 + 0.015), band(d, -0.6, 0.6, px));
             for (int k = 0; k < 8; k++) {
                 float slot = d + 5.6 + float(k) * 9.0;
-                float lat = a.z - (k % 2 == 0 ? 3.2 : -3.2);
+                float lat = a.z - (k % 2 == 0 ? 1.0 : -1.0) * opts.z;
                 white = max(white, band(slot, -0.1, 0.1, px) * band(lat, -1.2, 1.2, px));
                 white = max(white, band(slot, -0.9, 0.0, px) * max(band(lat, -1.2, -1.05, px), band(lat, 1.05, 1.2, px)));
             }
             racing = mix(racing, vec3(0.62) * (0.75 + 0.5 * blotch), white * 0.9);
+            // Ligne centrale jaune de la route de montagne, interrompue sur la grille
+            float middle = pass * band(a.z, -0.07, 0.07, px) * smoothstep(1.0, 2.0, d);
+            racing = mix(racing, vec3(0.60, 0.33, 0.03) * (0.75 + 0.5 * blotch), middle * 0.9);
+            if (motorway > 0.5) {
+                // Chaussée claire, bords continus et trois lignes de voies : 6 m peints, 12 m de vide
+                float lane = band(mod(a.x, 18.0), 0.0, 6.0, px);
+                float lines = max(band(a.z, 8.45, 8.70, px), band(a.z, -6.75, -6.45, px));
+                for (int k = 0; k < 3; k++) {
+                    float c = 4.82 - 3.75 * float(k);
+                    lines = max(lines, band(a.z, c - 0.08, c + 0.08, px) * lane);
+                }
+                float joint = band(mod(a.z + 6.6, 3.75), 0.28, 0.32, px * 0.5);
+                racing = mix(racing * 1.35, vec3(0.66) * (0.8 + 0.4 * blotch), lines * 0.92) * (1.0 - 0.25 * joint);
+            }
             albedo = mix(albedo, racing, track);
             gloss = track;
             // Vibreurs rouges et blancs
@@ -270,7 +367,7 @@ void main() {
     }
     float lit = shadow(vWorld, n);
     float ndl = max(dot(n, sun.xyz), 0.0);
-    vec3 c = albedo * (sunColor() * ndl * lit + ambient(n)) * ao;
+    vec3 c = albedo * ((sunColor() * ndl * lit + ambient(n)) * ao + beams(vWorld, n));
     // Reflet rasant de l'enrobé face au soleil
     vec3 view = normalize(eye.xyz - vWorld);
     float fres = pow(1.0 - max(dot(n, view), 0.0), 5.0);
@@ -298,7 +395,22 @@ out vec4 frag;
 void main() {
     vec3 d = normalize(vDir);
     vec3 haze = envRaw(normalize(vec3(d.x, 0.04, d.z)), 7.0);
-    frag = vec4(mix(haze, envRaw(d, 0.0), smoothstep(0.0, 0.12, d.y)), 5000.0);
+    vec3 c = mix(haze, envRaw(d, 0.0), smoothstep(0.0, 0.12, d.y));
+    if (night.x > 0.5) {
+        // Étoiles : une au plus par case d'une grille posée sur la sphère, cachées par les nuages
+        float row = floor(asin(d.y) * 90.0);
+        vec2 grid = vec2((atan(d.z, d.x) + 3.2) * 90.0 * max(cos(row / 90.0), 0.1), asin(d.y) * 90.0);
+        vec2 cell = floor(grid);
+        vec3 luck = fract(sin(vec3(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3)), dot(cell, vec2(419.2, 371.9)))) * 43758.5453);
+        float size = length(fract(grid) - 0.2 - 0.6 * luck.xy);
+        float star = step(0.80, luck.z) * smoothstep(0.11, 0.0, size) * (0.35 + 3.0 * (luck.z - 0.80));
+        c += vec3(0.85, 0.92, 1.0) * star * smoothstep(0.10, 0.045, c.r) * smoothstep(0.03, 0.2, d.y);
+        // Lune, à la place du soleil
+        float off = acos(clamp(dot(d, sun.xyz), -1.0, 1.0));
+        c += vec3(0.16, 0.19, 0.25) * exp(-off * 14.0);
+        c = mix(c, vec3(0.93, 0.94, 0.90) * (0.90 + 0.10 * sin(d.x * 210.0) * sin(d.y * 170.0)), smoothstep(0.0205, 0.0185, off));
+    }
+    frag = vec4(c, 5000.0);
 }
 "#;
 
@@ -318,7 +430,7 @@ void main() {
 }
 "#;
 
-/// Fumée et poussière (disque flou) ; traces de pneus (bande) quand normal.x vaut 1.
+/// Selon normal.x : 0 fumée et poussière (disque flou), 1 trace de pneu (bande), 2 halo de phare.
 pub const SPRITE_FS: &str = r#"
 in vec2 vUv;
 in vec4 vColor;
@@ -327,7 +439,12 @@ out vec4 frag;
 void main() {
     vec2 p = vUv * 2.0 - 1.0;
     float a = vKind > 0.5 ? 1.0 - smoothstep(0.7, 1.0, abs(p.x)) : pow(max(1.0 - dot(p, p), 0.0), 1.5);
-    frag = vec4(vColor.rgb, vColor.a * a);
+    if (vKind > 1.5) {
+        float r = max(1.0 - length(p), 0.0);
+        frag = vec4(vColor.rgb, vColor.a * (0.45 * r * r * r + smoothstep(0.72, 0.95, r)));
+        return;
+    }
+    frag = vec4(vColor.rgb * (1.0 - 0.84 * night.x), vColor.a * a);
 }
 "#;
 

@@ -1,6 +1,6 @@
 # MiniBeam
 
-Petit jeu de voitures à carrosserie déformable, en multijoueur, sur le circuit de Nevers Magny-Cours. Windows 10 ou 11.
+Petit jeu de voitures à carrosserie déformable, en multijoueur, sur six tracés : Nevers Magny-Cours, la route 33 du mont Haruna, Spa-Francorchamps, Montréal tel qu'en 1988, la Nordschleife du Nürburgring et l'Autobahn A 5. Vingt et une voitures, de la Renault Super 5 GT Turbo à la Ferrari F40. Windows 10 ou 11.
 
 **[Télécharger le lanceur](https://github.com/tthuna/minibeam/releases/latest/download/MiniBeam-Launcher.exe)** : il installe le jeu et le garde à jour.
 
@@ -8,14 +8,42 @@ Si Windows affiche « Windows a protégé votre ordinateur » : Informations com
 
 Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte choisit « Jouer », les autres « Rejoindre un ami » avec son adresse IP (Radmin VPN, port UDP 7777).
 
+## Commandes
+
+Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `F` pour les phares, `C` pour changer de vue (poursuite, capot, devant la grille), `Échap` pour la pause : reprendre, régler les options ou revenir au menu. Seul, la partie s'arrête ; à plusieurs, elle continue.
+
+Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte un rapport et `A` rétrograde ; la marche arrière reste sur la touche de frein, à l'arrêt.
+
+On y choisit aussi :
+
+- **Physique** : réaliste (pneus progressifs, frein moteur, volant qui contre-braque de lui-même dans une glissade) ou classique, celle des premières versions, qui part vite en dérapage. Chaque joueur a la sienne.
+- **Aide au redressement** (physique réaliste) : à 100 %, le volant contre-braque de lui-même et rattrape les glissades ; plus bas, la voiture glisse davantage et c'est au joueur de contre-braquer. Frein à main tiré, l'aide se coupe, pour lancer un drift.
+- **Adhérence** : de 50 à 150 %, dans les deux physiques.
+- **Rétroviseur** : affiché en haut de l'écran, ou masqué.
+- **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar. Les Skyline GT-R ont en plus le cadran du couple envoyé aux roues avant, en kg·m.
+- **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.
+- **Antiblocage (ABS)** : coupé, un frein gardé enfoncé bloque les roues ; il faut freiner par impulsions. Activé, il laisse tourner pendant le freinage.
+
+## Nuit et phares
+
+La ligne **Moment** du menu fait jouer de jour ou de nuit ; là aussi, les joueurs suivent l'hôte. De nuit, les phares s'allument au départ. Les phares escamotables (AE86, RX-7 FC3S et FD3S, NSX, 180SX, F40) sortent du capot à l'allumage et y rentrent à l'extinction. On peut aussi les essayer au garage.
+
+## Circuits
+
+La ligne **Circuit** du menu choisit où se joue la partie hébergée ; les joueurs qui la rejoignent suivent l'hôte. Au mont Haruna, réparer une voiture tombée en contrebas la repose sur la route.
+
+Montréal 1988 est reconstitué à partir du tracé actuel : les virages modifiés depuis sont approximatifs.
+
+La Nordschleife est complète (20,7 km, 290 m de dénivelé). L'Autobahn est un tronçon réel sans limitation de l'A 5, entre Darmstadt et Francfort : 9 km dans chaque sens, reliés par deux boucles de demi-tour qui n'existent pas en vrai.
+
 ## Développement
 
 Il faut [Rust](https://rustup.rs). `cargo run` lance le jeu, `cargo run --bin launcher` le lanceur, `cargo test` les tests.
 
-Les scripts de `tools/` fabriquent circuit, textures, voitures (Blender 5.2) et sons ; leurs résultats sont déjà dans `assets/`.
+Les scripts de `tools/` fabriquent circuit, textures, voitures (Blender) et sons ; leurs résultats sont déjà dans `assets/`.
 
 ## Crédits
 
-Tracé : © contributeurs OpenStreetMap (ODbL). Relief : IGN RGE ALTI (Licence Ouverte). Textures et ciel : Poly Haven (CC0). Police : Barlow Condensed (OFL). Sons : ElevenLabs.
+Tracé : © contributeurs OpenStreetMap (ODbL). Relief : IGN RGE ALTI (Licence Ouverte) et tuiles altimétriques de la GSI (Geospatial Information Authority of Japan), adaptées ; EU-DEM, produit avec le financement de l'Union européenne (Copernicus), adapté. Textures et ciel : Poly Haven (CC0). Police : Barlow Condensed (OFL). Sons : ElevenLabs.
 
 Projet de fan, sans lien avec les constructeurs automobiles ni le circuit.

@@ -21,6 +21,9 @@ pub const LEFT: u8 = 4;
 pub const RIGHT: u8 = 8;
 pub const HANDBRAKE: u8 = 16;
 pub const RESET: u8 = 32;
+/// Aides coupées par le joueur : antiblocage des freins et antipatinage.
+pub const NO_ABS: u8 = 64;
+pub const NO_TCS: u8 = 128;
 
 const STIFFNESS: f32 = 1.5e6;
 const DAMPING: f32 = 300.0;
@@ -104,25 +107,83 @@ pub struct Spec {
     /// Part du couple envoyée à l'avant.
     pub front: f32,
     pub grip: f32,
-    pub turbo: bool,
+    /// Pression maximale du turbo, en bars ; 0 pour un moteur atmosphérique.
+    pub boost: f32,
+    /// Masse simulée (1,25 t pour toutes) rapportée à celle du vrai modèle : une légère accélère plus.
+    pub lightness: f32,
 }
 
-pub const SPECS: [Spec; 6] = [
-    Spec { name: "Subaru Impreza WRX STi", about: "Berline GC8, boxer turbo", power: 206_000.0, front: 0.42, grip: 1.0, turbo: true },
-    Spec { name: "Subaru Impreza Rallye", about: "GC8 préparée, livrée 58", power: 228_000.0, front: 0.5, grip: 1.06, turbo: true },
-    Spec { name: "Subaru BRZ", about: "Coupé propulsion, boxer atmosphérique", power: 172_000.0, front: 0.0, grip: 1.0, turbo: false },
-    Spec { name: "Nissan Skyline GT-R R32", about: "BNR32, six cylindres biturbo RB26", power: 206_000.0, front: 0.30, grip: 1.03, turbo: true },
-    Spec { name: "Nissan Skyline GT-R R34", about: "BNR34, RB26DETT biturbo", power: 243_000.0, front: 0.35, grip: 1.06, turbo: true },
-    Spec { name: "Toyota Sprinter Trueno AE86", about: "Coupé panda, 4A-GE atmosphérique", power: 96_000.0, front: 0.0, grip: 0.92, turbo: false },
+pub const SPECS: [Spec; 21] = [
+    Spec { name: "Subaru Impreza WRX STi", about: "Berline GC8, boxer turbo", power: 206_000.0, front: 0.42, grip: 1.0, boost: 1.1, lightness: 1.0 },
+    Spec { name: "Subaru Impreza Rallye", about: "GC8 préparée, livrée 58", power: 228_000.0, front: 0.5, grip: 1.06, boost: 1.5, lightness: 1.0 },
+    Spec { name: "Subaru BRZ", about: "Coupé propulsion, boxer atmosphérique", power: 172_000.0, front: 0.0, grip: 1.0, boost: 0.0, lightness: 1.0 },
+    Spec { name: "Nissan Skyline GT-R R32", about: "BNR32, six cylindres biturbo RB26", power: 206_000.0, front: 0.30, grip: 1.03, boost: 0.9, lightness: 1.0 },
+    Spec { name: "Nissan Skyline GT-R R34", about: "BNR34, RB26DETT biturbo", power: 243_000.0, front: 0.35, grip: 1.06, boost: 1.0, lightness: 1.0 },
+    Spec { name: "Toyota Sprinter Trueno AE86", about: "Coupé panda, 4A-GE atmosphérique", power: 96_000.0, front: 0.0, grip: 0.92, boost: 0.0, lightness: 1.0 },
+    Spec { name: "Subaru Impreza STi Type R", about: "Coupé GC8 deux portes, boxer turbo", power: 206_000.0, front: 0.38, grip: 1.02, boost: 1.2, lightness: 1.0 },
+    Spec { name: "Mazda RX-7 FC3S", about: "Savanna RX-7, rotatif 13B turbo", power: 151_000.0, front: 0.0, grip: 0.98, boost: 0.75, lightness: 1.0 },
+    Spec { name: "Mazda RX-7 FD3S", about: "Rotatif 13B-REW biturbo séquentiel", power: 188_000.0, front: 0.0, grip: 1.04, boost: 0.8, lightness: 0.99 },
+    Spec { name: "Honda NSX", about: "Moteur central, V6 VTEC atmosphérique", power: 201_000.0, front: 0.0, grip: 1.06, boost: 0.0, lightness: 0.91 },
+    Spec { name: "Nissan 180SX", about: "RPS13, SR20DET turbo", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.02 },
+    Spec { name: "Nissan Sil80", about: "180SX à face avant de Silvia S13", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.04 },
+    Spec { name: "Citroën BX GTi 16 S", about: "Traction, 1.9 seize soupapes", power: 118_000.0, front: 1.0, grip: 0.93, boost: 0.0, lightness: 1.17 },
+    Spec { name: "Peugeot 205 GTI 1.9", about: "Petite traction, 1.9 injection", power: 96_000.0, front: 1.0, grip: 0.94, boost: 0.0, lightness: 1.38 },
+    Spec { name: "Renault Super 5 GT Turbo", about: "Traction légère, 1.4 turbo", power: 88_000.0, front: 1.0, grip: 0.92, boost: 0.7, lightness: 1.47 },
+    Spec { name: "BMW Alpina B6 3.5", about: "E30 préparée, six cylindres 3.5", power: 192_000.0, front: 0.0, grip: 0.98, boost: 0.0, lightness: 1.04 },
+    Spec { name: "Volvo 240 Turbo", about: "Berline suédoise, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.89, boost: 0.7, lightness: 0.93 },
+    Spec { name: "Volvo 240 Turbo break", about: "Le grand break, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.88, boost: 0.7, lightness: 0.89 },
+    Spec { name: "Mercedes 190 E Evo II", about: "2.5-16 Evolution II, 502 exemplaires", power: 173_000.0, front: 0.0, grip: 1.04, boost: 0.0, lightness: 0.93 },
+    Spec { name: "Ferrari F40", about: "V8 biturbo, moteur central", power: 352_000.0, front: 0.0, grip: 1.12, boost: 1.1, lightness: 1.01 },
+    Spec { name: "Ferrari 250 GTO", about: "V12 3.0, légende de 1962", power: 221_000.0, front: 0.0, grip: 0.90, boost: 0.0, lightness: 1.25 },
 ];
 
 pub const REDLINE: f32 = 7200.0;
 
-/// Rapport engagé (0 = première) et régime moteur pour une vitesse en m/s.
+/// Vitesse au régime maximal de chaque rapport, en m/s.
+const TOP: [f32; 6] = [16.0, 26.0, 37.0, 49.0, 62.0, 80.0];
+pub const GEARS: u8 = TOP.len() as u8;
+
+/// Durée d'un passage de rapport en boîte automatique, gaz relâchés, en secondes.
+const SHIFT_TIME: f32 = 0.28;
+/// Glissement qui donne la tenue maximale d'un pneu en conduite réaliste, en radians (7 degrés).
+const PEAK: f32 = 0.125;
+
+/// Braquage maximal en contre-braquant, en radians (52 degrés, comme une voiture de drift).
+const LOCK: f32 = 0.9;
+
+/// Force aux deux roues avant (N) vers couple sur l'arbre avant (kg·m), avec un pont de 4,11 comme une GT-R.
+const FRONT_SHAFT: f32 = WHEEL_RADIUS / 4.11 / 9.806_65;
+
+/// Part de l'aide qui reste pendant une glissade lancée au frein à main.
+const DRIFT_HELP: f32 = 0.5;
+
+/// Tenue latérale d'un pneu réaliste, de -1 à 1 : progressive jusqu'à `peak`, puis légèrement décroissante.
+fn cornering(slip: f32, peak: f32) -> f32 {
+    let s = slip.abs() / peak;
+    let hold = if s < 1.0 { 2.0 * s / (1.0 + s * s) } else { 0.86 + 0.14 * (-0.7 * (s - 1.0)).exp() };
+    hold * slip.signum()
+}
+
+/// Rapport engagé (0 = première) et régime moteur pour une vitesse en m/s, en boîte automatique.
 pub fn gear_rpm(speed: f32) -> (usize, f32) {
-    const TOP: [f32; 6] = [16.0, 26.0, 37.0, 49.0, 62.0, 80.0];
     let gear = TOP.iter().position(|t| speed.abs() < t * 0.97).unwrap_or(5);
     (gear, (speed.abs() / TOP[gear] * REDLINE).clamp(950.0, REDLINE))
+}
+
+/// Comme `gear_rpm`, selon la boîte : `gear` vaut 0 en automatique, sinon le rapport choisi (1 à 6).
+pub fn drivetrain(speed: f32, gear: u8) -> (usize, f32) {
+    if gear == 0 {
+        return gear_rpm(speed);
+    }
+    let index = (gear.min(GEARS) - 1) as usize;
+    (index, (speed.abs() / TOP[index] * REDLINE).clamp(950.0, REDLINE))
+}
+
+/// Rapport manuel après une demande de changement ; refuse de rétrograder en surrégime.
+pub fn shift(gear: u8, step: i32, speed: f32) -> u8 {
+    let wanted = (gear as i32 + step).clamp(1, GEARS as i32) as u8;
+    let overrev = wanted < gear && speed.abs() > TOP[wanted as usize - 1];
+    if overrev { gear } else { wanted }
 }
 
 struct Beam {
@@ -134,6 +195,9 @@ struct Beam {
 }
 
 pub struct Car {
+    /// Repère local de la voiture, en mètres entiers : loin du centre du monde, les positions absolues
+    /// n'ont plus assez de décimales pour la simulation. `pos` et `wheels` en partent.
+    base: Vec3,
     pos: [Vec3; NODES],
     vel: [Vec3; NODES],
     force: [Vec3; NODES],
@@ -142,7 +206,31 @@ pub struct Car {
     wheels: [Vec3; 4],
     pub steer: f32,
     pub keys: u8,
+    /// 0 : boîte automatique ; 1 à 6 : rapport choisi par le joueur.
+    pub gear: u8,
+    /// Rapport réellement engagé, 0 pour la première.
+    pub engaged: u8,
+    /// Rapport en cours d'engagement par la boîte automatique, et temps restant ; gaz coupés d'ici là.
+    next: u8,
+    shifting: f32,
+    /// Conduite réaliste plutôt que classique.
+    pub realistic: bool,
+    /// Aide au redressement en conduite réaliste, de 0 à 1.
+    pub assist: f32,
+    /// Adhérence voulue par le joueur, 1 pour la normale.
+    pub grip: f32,
+    /// Glissade lancée au frein à main : l'aide reste en retrait jusqu'à ce que la voiture soit droite.
+    drifting: bool,
     pub look: Look,
+    pub lights: bool,
+    /// Pression du turbo, de 0 à 1.
+    pub boost: f32,
+    /// Couple envoyé aux roues avant, en kg·m sur l'arbre avant.
+    pub front_torque: f32,
+    /// Pression de freinage : au-delà de 1, les roues se bloquent sans ABS.
+    brake: f32,
+    /// Roues à la limite d'adhérence : bits 0 à 3 au freinage, 4 à 7 à l'accélération.
+    pub limits: u8,
 }
 
 /// Choix du garage : indices dans SPECS, PAINTS et WHEELS de l'affichage.
@@ -205,7 +293,10 @@ impl Car {
             }
         }
         let rot = Quat::from_rotation_y(yaw);
+        let base = home(origin);
+        let origin = origin - base;
         Car {
+            base,
             pos: local.map(|p| origin + rot * p),
             vel: [Vec3::ZERO; NODES],
             force: [Vec3::ZERO; NODES],
@@ -214,12 +305,47 @@ impl Car {
             wheels: [origin; 4],
             steer: 0.0,
             keys: 0,
+            gear: 0,
+            engaged: 0,
+            next: 0,
+            shifting: 0.0,
+            realistic: false,
+            assist: 1.0,
+            grip: 1.0,
+            drifting: false,
             look,
+            lights: false,
+            boost: 0.0,
+            front_torque: 0.0,
+            brake: 0.0,
+            limits: 0,
         }
     }
 
     pub fn points(&self) -> [Vec3; POINTS] {
-        std::array::from_fn(|i| if i < NODES { self.pos[i] } else { self.wheels[i - NODES] })
+        std::array::from_fn(|i| self.base + if i < NODES { self.pos[i] } else { self.wheels[i - NODES] })
+    }
+
+    /// Centre de la voiture dans le monde.
+    pub fn center(&self) -> Vec3 {
+        self.base + center(&self.pos)
+    }
+
+    /// Change de repère local quand la voiture s'éloigne du sien.
+    fn rebase(&mut self) {
+        if self.pos[0].x.abs().max(self.pos[0].z.abs()) > 700.0 {
+            let base = home(self.base + self.pos[0]);
+            let shift = self.base - base;
+            self.base = base;
+            self.pos.iter_mut().chain(&mut self.wheels).for_each(|p| *p += shift);
+        }
+    }
+
+    /// Obstacles proches, dans le repère local.
+    fn around(&self, track: &Track) -> Vec<Obb> {
+        let mut near = track.near(self.center());
+        near.iter_mut().for_each(|b| b.center -= self.base);
+        near
     }
 
     fn velocity(&self) -> Vec3 {
@@ -262,27 +388,124 @@ impl Car {
         }
     }
 
+    /// Vrai pendant un passage de rapport automatique.
+    pub fn is_shifting(&self) -> bool {
+        self.shifting > 0.0
+    }
+
+    /// Choisit le rapport ; en automatique, l'embrayage coupe les gaz le temps du passage.
+    fn gearbox(&mut self, speed: f32) {
+        if self.gear > 0 {
+            (self.engaged, self.shifting) = (self.gear.min(GEARS) - 1, 0.0);
+            return;
+        }
+        if self.shifting > 0.0 {
+            self.shifting -= DT;
+            if self.shifting <= 0.0 {
+                self.engaged = self.next;
+            }
+            return;
+        }
+        // Marge en descendant : la vitesse perdue pendant un passage ne fait pas rétrograder aussitôt.
+        let (up, down) = (gear_rpm(speed).0 as u8, gear_rpm(speed.abs() / 0.85).0 as u8);
+        if up > self.engaged || down < self.engaged {
+            self.next = if up > self.engaged { up } else { down };
+            self.shifting = SHIFT_TIME;
+        }
+    }
+
+    /// Braquage voulu en conduite réaliste. Avec l'aide, le volant suit de lui-même la route des roues avant :
+    /// il contre-braque dans une glissade, et une touche demande au plus la tenue maximale du pneu.
+    /// Sans elle, les roues ne tournent que si le joueur le demande.
+    fn steering(&mut self, input: f32, speed: f32) -> f32 {
+        let pace = speed.abs();
+        let slow = input * 0.6 / (1.0 + pace * 0.05);
+        if speed < 4.0 {
+            self.drifting = false;
+            return slow;
+        }
+        let f = forward(&self.pos);
+        let left = Vec3::Y.cross(f).normalize_or_zero();
+        // Route suivie par un essieu, par rapport au cap
+        let course = |plane: usize| {
+            let v = self.vel[node(0, 0, plane)] + self.vel[node(2, 0, plane)];
+            v.dot(left).atan2(v.dot(f))
+        };
+        let (front, rear) = (course(4), course(1));
+        let pulled = self.keys & HANDBRAKE != 0;
+        self.drifting = pulled || (self.drifting && rear.abs() > 0.07);
+        let help = self.assist * if pulled { 0.0 } else if self.drifting { DRIFT_HELP } else { 1.0 };
+        let wanted = if input * front > 0.0 {
+            // Contre-braquer à la main donne tout l'angle que la glissade réclame.
+            front + input * PEAK
+        } else if input != 0.0 {
+            // Arrière qui décroche, au-delà de 10 degrés à pleine aide, bien plus tard à aide réduite :
+            // le volant en demande moins, puis contre-braque.
+            let slide = ((-rear * input - 0.17 - 0.5 * (1.0 - help)) / 0.17).clamp(0.0, 1.0);
+            let helped = front + input * PEAK * (1.0 - 1.5 * slide);
+            slow + (helped - slow) * (help * 2.5).min(1.0)
+        } else {
+            front * help
+        };
+        let wanted = wanted.clamp(-LOCK, LOCK);
+        slow + (wanted - slow) * ((speed - 4.0) / 6.0).min(1.0)
+    }
+
     fn wheel_forces(&mut self, track: &Track, near: &[Obb]) {
         let spec = &SPECS[self.look.model as usize];
         let keys = self.keys;
         let key = |k: u8| keys & k != 0;
         let speed = self.velocity().dot(forward(&self.pos));
 
-        let wanted = (key(LEFT) as i32 - key(RIGHT) as i32) as f32 * 0.6 / (1.0 + speed.abs() * 0.05);
-        self.steer += (wanted - self.steer).clamp(-2.5 * DT, 2.5 * DT);
+        let input = (key(LEFT) as i32 - key(RIGHT) as i32) as f32;
+        let wanted = if self.realistic { self.steering(input, speed) } else { input * 0.6 / (1.0 + speed.abs() * 0.05) };
+        self.gearbox(speed);
+        let throttle = key(THROTTLE) && !self.is_shifting();
+        // Rapport engagé, comme un choix manuel
+        let gear = self.engaged + 1;
+        let pace = if self.realistic { 4.5 } else { 2.5 };
+        self.steer += (wanted - self.steer).clamp(-pace * DT, pace * DT);
 
         // La touche frein passe en marche arrière une fois la voiture arrêtée.
+        if spec.boost > 0.0 {
+            // Le turbo ne souffle qu'avec du régime, et met du temps à se lancer.
+            let spool = ((drivetrain(speed, gear).1 - 1800.0) / 2200.0).clamp(0.0, 1.0);
+            let wanted = if throttle { spool } else { 0.0 };
+            // Le passage de rapport est trop court pour vider le circuit.
+            let fall = if self.is_shifting() && key(THROTTLE) { 0.8 } else { 6.0 };
+            self.boost += (wanted - self.boost).clamp(-fall * DT, 2.2 * DT);
+        }
         let reversing = key(BRAKE) && !key(THROTTLE) && speed < 0.5;
-        let engine = if key(THROTTLE) {
+        let engine = if throttle {
             // Courbe de puissance : pleine vers 6000 tr/min, creuse à bas régime
-            let rev = gear_rpm(speed).1 / 6000.0;
-            (spec.power * (1.0 - 0.45 * (1.0 - rev).powi(2)) / speed.abs().max(1.0)).min(9_000.0)
+            let (index, rpm) = drivetrain(speed, gear);
+            let rev = rpm / 6000.0;
+            let mut power = spec.power * (1.0 - 0.45 * (1.0 - rev).powi(2));
+            if spec.boost > 0.0 {
+                power *= 0.78 + 0.22 * self.boost;
+            }
+            power *= spec.lightness;
+            let pace = speed.abs().max(1.0);
+            if self.gear > 1 {
+                // Rapport trop long : sous 3600 tr/min, la puissance chute avec le régime.
+                power *= (pace / TOP[index] * REDLINE / 3600.0).min(1.0);
+            }
+            if (1..GEARS).contains(&self.gear) && pace >= TOP[index] {
+                power = 0.0; // rupteur : il faut passer le rapport supérieur
+            }
+            (power / pace).min(9_000.0)
         } else if reversing && speed > -12.0 {
             -5_000.0
+        } else if self.realistic && speed > 3.0 && !self.is_shifting() {
+            // Frein moteur : plus fort sur un rapport court et à haut régime
+            -(400.0 + 1_500.0 * drivetrain(speed, gear).1 / REDLINE / (1.0 + self.engaged as f32 * 0.35))
         } else {
             0.0
         };
         let braking = key(BRAKE) && !reversing;
+        self.brake = if braking { (self.brake + 2.2 * DT).min(1.3) } else { (self.brake - 8.0 * DT).max(0.0) };
+        self.limits = 0;
+        let mut pulled = 0.0; // force motrice des roues avant
 
         for (i, (side, plane)) in WHEELS.into_iter().enumerate() {
             let (hub, strut) = (node(side, 0, plane), node(side, 1, plane));
@@ -290,10 +513,11 @@ impl Car {
             let (fwd, up) = wheel_frame(&self.pos, i, self.steer);
             let origin = self.pos[hub] + up * SUSPENSION_TOP;
 
-            let (h, n) = track.ground(origin.x, origin.z);
-            let surface = track.surface(origin.x, origin.z);
+            let (x, z) = (origin.x + self.base.x, origin.z + self.base.z);
+            let (h, n) = track.ground(x, z);
+            let surface = track.surface(x, z);
             // Vibreur : bosses de 2 cm tous les 60 cm
-            let bump = if surface == Surface::Kerb { 0.01 + 0.01 * ((origin.x + origin.z) * 10.5).sin() } else { 0.0 };
+            let bump = if surface == Surface::Kerb { 0.01 + 0.01 * ((x + z) * 10.5).sin() } else { 0.0 };
             let facing = up.dot(n);
             let mut hit = (facing > 0.1).then(|| ((origin.y - h - bump) * n.y / facing, n));
             for b in near {
@@ -320,23 +544,63 @@ impl Car {
             let (v_long, v_lat) = (v.dot(long_dir), v.dot(lat_dir));
 
             let (friction, drag) = surface.tyre();
-            let grip = friction * spec.grip * load;
-            let tyre = if rear && key(HANDBRAKE) {
+            let mut grip = friction * spec.grip * self.grip * load;
+            if self.realistic {
+                // Pneus de route, l'arrière un peu plus large ; chargé, un pneu tient un peu moins bien qu'à proportion.
+                grip *= if rear { 0.95 } else { 0.87 } * (1.0 - 0.05 * (load / 3_100.0 - 1.0)).clamp(0.85, 1.05);
+            }
+            // Sans ABS, garder le frein enfoncé bloque les roues, l'avant d'abord ; il faut doser par impulsions.
+            let free = key(NO_ABS);
+            let locked = braking && free && self.brake > if rear { 1.2 } else { 1.0 } && v_long.abs() > 1.0;
+            if braking && v_long.abs() > 3.0 && (locked || !free) {
+                self.limits |= 1 << i;
+            }
+            let tyre = if locked || (rear && key(HANDBRAKE)) {
                 // Roue bloquée : elle glisse dans toutes les directions.
                 let slide = long_dir * v_long + lat_dir * v_lat;
                 -slide / slide.length().max(0.3) * grip * 0.7
             } else {
                 let share = if rear { 1.0 - spec.front } else { spec.front };
-                let mut long = engine * share * 0.5 - v_long.clamp(-1.0, 1.0) * (80.0 + drag * load);
-                if braking {
-                    long -= (v_long / 0.3).clamp(-1.0, 1.0) * grip * 0.9;
+                let hold = if self.realistic {
+                    cornering((v_lat / (v_long.abs() + 1.0)).atan(), if rear { PEAK * 0.8 } else { PEAK })
+                } else {
+                    (v_lat / (v_long.abs() + 1.0) / 0.12).clamp(-1.0, 1.0)
+                };
+                // Ce que le virage laisse au pneu : les aides n'en prennent pas plus.
+                let spare = (1.0 - hold * hold).max(0.0).sqrt();
+                let (mut drive, mut side) = (engine * share * 0.5, grip);
+                if drive.abs() > grip * 0.92 {
+                    self.limits |= 16 << i;
+                    if key(NO_TCS) {
+                        // Patinage : moins de traction, et bien moins de tenue latérale.
+                        drive = drive.signum() * grip * 0.8;
+                        side = grip * 0.5;
+                    }
                 }
-                let slip = v_lat / (v_long.abs() + 1.0) / 0.12;
-                (long_dir * long - lat_dir * slip.clamp(-1.0, 1.0) * grip).clamp_length_max(grip)
+                if self.realistic && !key(NO_TCS) {
+                    let room = grip * spare.max(0.6) * 0.95; // assez pour faire glisser l'arrière à l'accélérateur
+                    if drive.abs() > room {
+                        self.limits |= 16 << i;
+                        drive = drive.signum() * room;
+                    }
+                }
+                if !rear {
+                    pulled += drive.max(0.0);
+                }
+                let mut long = drive - v_long.clamp(-1.0, 1.0) * (80.0 + drag * load);
+                if braking {
+                    // Juste avant le blocage, un freinage bien dosé bat légèrement l'ABS.
+                    // L'ABS relâche la pression en virage, pour que la voiture tourne encore.
+                    let force = if free { self.brake.min(1.0) * 0.97 } else { (0.95 * spare).clamp(0.35, 0.9) };
+                    long -= (v_long / 0.3).clamp(-1.0, 1.0) * grip * force;
+                }
+                (long_dir * long - lat_dir * hold * side).clamp_length_max(grip)
             };
             self.force[hub] += tyre + normal * load * 0.5;
             self.force[strut] += normal * load * 0.5;
         }
+        // Lissage d'un dixième de seconde, comme l'aiguille d'un manomètre
+        self.front_torque += (pulled * FRONT_SHAFT - self.front_torque) * (DT * 10.0).min(1.0);
     }
 
     fn integrate(&mut self, track: &Track, near: &[Obb]) {
@@ -346,7 +610,7 @@ impl Car {
             self.vel[i] += accel * DT;
             self.pos[i] += self.vel[i] * DT;
             self.force[i] = Vec3::ZERO;
-            let (h, n) = track.ground(self.pos[i].x, self.pos[i].z);
+            let (h, n) = track.ground(self.pos[i].x + self.base.x, self.pos[i].z + self.base.z);
             if self.pos[i].y < h {
                 self.contact(i, n, (h - self.pos[i].y) * n.y);
             }
@@ -370,6 +634,11 @@ impl Car {
     }
 }
 
+/// Origine du repère local qui convient à une voiture en `p` : le monde lui-même près du centre.
+fn home(p: Vec3) -> Vec3 {
+    vec3((p.x / 1024.0).round() * 1024.0, 0.0, (p.z / 1024.0).round() * 1024.0)
+}
+
 pub fn center(p: &[Vec3]) -> Vec3 {
     p[..NODES].iter().copied().sum::<Vec3>() / NODES as f32
 }
@@ -390,11 +659,12 @@ pub fn wheel_frame(p: &[Vec3], wheel: usize, steer: f32) -> (Vec3, Vec3) {
 
 /// Nœuds de `a` dans les cellules de `b`, avec réaction égale et opposée.
 fn collide(a: &mut Car, b: &mut Car) {
+    let shift = a.base - b.base;
     for c in 0..6 {
         let cell = b.cell(c);
         let nodes = cell_nodes(c);
         for i in 0..NODES {
-            let Some((n, depth)) = cell.penetration(a.pos[i]) else { continue };
+            let Some((n, depth)) = cell.penetration(a.pos[i] + shift) else { continue };
             let rel = a.vel[i] - nodes.iter().map(|&k| b.vel[k]).sum::<Vec3>() / 8.0;
             let vn = rel.dot(n);
             let push = depth * 800_000.0 + (-vn).max(0.0) * 6_000.0;
@@ -413,21 +683,20 @@ pub struct Sim {
     pub cars: Vec<Option<Car>>,
 }
 
-/// Obstacles à portée d'une voiture pendant un tick.
-fn near(track: &Track, at: Vec3) -> Vec<Obb> {
-    let close = |b: &&Obb| (b.center - at).length() < b.half[0].max(b.half[1]).max(b.half[2]) + 8.0;
-    track.boxes.iter().filter(close).copied().collect()
-}
-
 impl Sim {
     /// Pose une voiture neuve ; la remonte tant qu'elle chevauche un obstacle.
     fn spawn(&mut self, slot: usize, mut origin: Vec3, yaw: f32, look: Look) {
         self.cars[slot] = None;
-        let mut solids = near(self.track, origin);
-        solids.extend(self.cars.iter().flatten().flat_map(|c| (0..6).map(|i| c.cell(i))));
+        let mut solids = self.track.near(origin);
+        solids.extend(self.cars.iter().flatten().flat_map(|c| {
+            (0..6).map(|i| {
+                let cell = c.cell(i);
+                Obb { center: cell.center + c.base, ..cell }
+            })
+        }));
         let car = loop {
             let car = Car::new(origin, yaw, look);
-            if !solids.iter().any(|b| car.pos.iter().any(|p| b.penetration(*p).is_some())) {
+            if !solids.iter().any(|b| car.pos.iter().any(|p| b.penetration(*p + car.base).is_some())) {
                 break car;
             }
             origin.y += 0.5;
@@ -437,13 +706,18 @@ impl Sim {
 
     pub fn spawn_at_start(&mut self, slot: usize, look: Look) {
         let (p, yaw) = self.track.grid.get(slot).copied().unwrap_or_default();
+        #[cfg(debug_assertions)]
+        let (p, yaw) = crate::dev::spot(&self.track.line).unwrap_or((p, yaw));
         self.spawn(slot, p + Vec3::Y * 0.5, yaw, look);
     }
 
     /// Répare la voiture sur place et la remet à l'endroit.
     pub fn reset(&mut self, slot: usize) {
         if let Some(car) = &self.cars[slot] {
-            let (c, f) = (center(&car.pos), forward(&car.pos));
+            let (mut c, mut f) = (car.center(), forward(&car.pos));
+            if let Some((road, yaw)) = self.track.rescue(c) {
+                (c, f) = (road, vec3(yaw.sin(), 0.0, yaw.cos()));
+            }
             let floor = self.track.ground(c.x, c.z).0 + 0.5;
             self.spawn(slot, vec3(c.x, c.y.max(floor), c.z), f.x.atan2(f.z), car.look);
         }
@@ -451,8 +725,8 @@ impl Sim {
 
     pub fn tick(&mut self) {
         let track = self.track;
-        let around: Vec<Vec<Obb>> =
-            self.cars.iter().map(|c| c.as_ref().map_or(vec![], |c| near(track, center(&c.pos)))).collect();
+        self.cars.iter_mut().flatten().for_each(Car::rebase);
+        let around: Vec<Vec<Obb>> = self.cars.iter().map(|c| c.as_ref().map_or(vec![], |c| c.around(track))).collect();
         for _ in 0..SUBSTEPS {
             for i in 0..self.cars.len() {
                 let (left, right) = self.cars.split_at_mut(i);
@@ -460,7 +734,7 @@ impl Sim {
                 a.beam_forces();
                 a.wheel_forces(track, &around[i]);
                 for b in left.iter_mut().flatten() {
-                    if a.pos[0].distance_squared(b.pos[0]) < 100.0 {
+                    if (a.pos[0] + a.base - b.base).distance_squared(b.pos[0]) < 100.0 {
                         collide(a, b);
                         collide(b, a);
                     }
@@ -475,7 +749,7 @@ impl Sim {
         let (hx, hz) = track.half();
         for i in 0..self.cars.len() {
             // Un NaN échoue aussi à la comparaison et déclenche la réapparition.
-            let lost = |c: &&Car| !c.pos.iter().all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 400.0);
+            let lost = |c: &&Car| !c.pos.iter().map(|p| *p + c.base).all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 2000.0);
             if let Some(look) = self.cars[i].as_ref().filter(lost).map(|c| c.look) {
                 self.spawn_at_start(i, look);
             }
@@ -486,7 +760,7 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::track::TRACK;
+    use crate::track::{TOUGE, TRACK};
 
     fn sim(world: Vec<Obb>, n: usize) -> Sim {
         let mut s = Sim { track: Track::flat(world), cars: (0..n).map(|_| None).collect() };
@@ -520,8 +794,8 @@ mod tests {
         c.keys = THROTTLE;
         run(&mut s, 8.0);
         let c = car(&mut s, 0);
-        println!("8 s plein gaz: v={} x={} dégâts={}", c.velocity(), center(&c.pos).x, damage(c));
-        assert!(c.velocity().z > 25.0 && center(&c.pos).x.abs() < 1.0 && damage(c) == 0.0);
+        println!("8 s plein gaz: v={} x={} dégâts={}", c.velocity(), c.center().x, damage(c));
+        assert!(c.velocity().z > 25.0 && c.center().x.abs() < 1.0 && damage(c) == 0.0);
         c.keys = BRAKE;
         run(&mut s, 8.0);
         let v = car(&mut s, 0).velocity();
@@ -530,12 +804,38 @@ mod tests {
     }
 
     #[test]
+    fn manual_gearbox_needs_the_right_gear() {
+        let launch = |gear: u8, seconds: f32| {
+            let mut s = sim(vec![], 1);
+            run(&mut s, 1.0);
+            car(&mut s, 0).gear = gear;
+            car(&mut s, 0).keys = THROTTLE;
+            run(&mut s, seconds);
+            car(&mut s, 0).velocity().z
+        };
+        let (auto, first, sixth) = (launch(0, 2.0), launch(1, 2.0), launch(6, 2.0));
+        println!("2 s plein gaz: auto {auto}, 1re {first}, 6e {sixth}");
+        assert!((auto - first).abs() < 1.0 && sixth < first * 0.6);
+        let limited = launch(1, 8.0);
+        println!("rupteur en 1re: {limited}");
+        assert!((14.0..17.0).contains(&limited));
+    }
+
+    #[test]
+    fn shifting_stays_in_range_and_refuses_overrev() {
+        assert_eq!((shift(1, -1, 0.0), shift(1, 1, 10.0), shift(6, 1, 70.0)), (1, 2, 6));
+        assert_eq!((shift(4, -1, 45.0), shift(4, -1, 30.0)), (4, 3));
+        assert_eq!(drivetrain(20.0, 0), gear_rpm(20.0));
+        assert!(drivetrain(20.0, 5).1 < drivetrain(20.0, 2).1);
+    }
+
+    #[test]
     fn steers_left_without_rolling_over() {
         let mut s = sim(vec![], 1);
         car(&mut s, 0).vel = [Vec3::Z * 20.0; NODES];
         car(&mut s, 0).keys = THROTTLE | LEFT;
         run(&mut s, 1.0);
-        assert!(center(&car(&mut s, 0).pos).x > 0.5);
+        assert!(car(&mut s, 0).center().x > 0.5);
         run(&mut s, 5.0);
         let (_, up) = wheel_frame(&car(&mut s, 0).pos, 0, 0.0);
         println!("virage: up={up} v={}", car(&mut s, 0).velocity().length());
@@ -566,7 +866,7 @@ mod tests {
         println!("choc arrière: {a} / {b}, dégâts {} {}", damage(car(&mut s, 0)), damage(car(&mut s, 1)));
         assert!(b > 7.0 && a < 17.0 && (a + b - 25.0).abs() < 4.0);
         assert!(damage(car(&mut s, 0)) > 0.02 && damage(car(&mut s, 1)) > 0.02);
-        assert!(center(&car(&mut s, 0).pos).z < center(&car(&mut s, 1).pos).z);
+        assert!(car(&mut s, 0).center().z < car(&mut s, 1).center().z);
     }
 
     #[test]
@@ -578,7 +878,7 @@ mod tests {
             car(&mut s, 0).keys = THROTTLE;
             run(&mut s, 5.0);
             let c = car(&mut s, 0);
-            let p = center(&c.pos);
+            let p = c.center();
             println!("{}: v={} sol={:?} dégâts={}", SPECS[model as usize].name, c.velocity().length(), TRACK.surface(p.x, p.z), damage(c));
             assert!(c.velocity().length() > 20.0 && damage(c) == 0.0);
             assert_eq!(TRACK.surface(p.x, p.z), Surface::Asphalt);
@@ -588,38 +888,364 @@ mod tests {
     /// Un pilote automatique prudent boucle le tour : tracé continu, sans obstacle ni piège.
     #[test]
     fn autopilot_completes_a_clean_lap() {
-        let line = TRACK.centerline();
-        let mut s = Sim { track: &TRACK, cars: vec![None] };
+        clean_lap(&TRACK, TRACK.centerline(), false);
+    }
+
+    #[test]
+    fn autopilot_laps_spa() {
+        clean_lap(&crate::track::SPA, crate::track::SPA.line.clone(), false);
+    }
+
+    #[test]
+    fn autopilot_laps_the_nordschleife() {
+        clean_lap(&crate::track::NORDSCHLEIFE, crate::track::NORDSCHLEIFE.line.clone(), false);
+    }
+
+    #[test]
+    fn autopilot_loops_the_autobahn() {
+        clean_lap(&crate::track::AUTOBAHN, crate::track::AUTOBAHN.line.clone(), false);
+    }
+
+    /// Loin du centre du monde, une voiture arrêtée ne tremble pas et ne se déforme pas.
+    #[test]
+    fn a_car_rests_quietly_far_from_the_origin() {
+        let mut s = Sim { track: &crate::track::AUTOBAHN, cars: vec![None] };
+        let p = s.track.line[400];
+        assert!(p.z.abs() > 2500.0, "{p}");
+        s.spawn(0, p + Vec3::Y * 0.5, 0.0, Look::default());
+        car(&mut s, 0).keys = HANDBRAKE; // la route est en légère pente
+        run(&mut s, 4.0);
+        let c = car(&mut s, 0);
+        println!("au repos à {} : vitesse {}", c.center(), c.velocity().length());
+        assert!(c.velocity().length() < 0.05 && damage(c) == 0.0);
+    }
+
+    #[test]
+    fn autopilot_laps_montreal() {
+        clean_lap(&crate::track::MONTREAL, crate::track::MONTREAL.line.clone(), false);
+    }
+
+    #[test]
+    fn autopilot_laps_with_realistic_physics() {
+        for track in [&*crate::track::SPA, &*crate::track::NORDSCHLEIFE] {
+            clean_lap(track, track.line.clone(), true);
+        }
+    }
+
+    fn clean_lap(track: &'static Track, line: Vec<Vec3>, realistic: bool) {
+        // Allure en virage, en m/s² : la Nordschleife est étroite, on y coupe moins.
+        let pace = if track.half().0 > 3000.0 { 3.4 } else { 5.0 };
+        let line: Vec<Vec3> = line.iter().map(|p| p.with_y(0.0)).collect();
+        let mut s = Sim { track, cars: vec![None] };
         s.spawn_at_start(0, Look::default());
+        car(&mut s, 0).realistic = realistic;
         let nearest = |p: Vec3| {
             let d = |q: &Vec3| vec3(q.x - p.x, 0.0, q.z - p.z).length_squared();
             (0..line.len()).min_by(|a, b| d(&line[*a]).total_cmp(&d(&line[*b]))).unwrap()
         };
         let at = |i: usize| line[i % line.len()];
-        let (mut travelled, mut last, mut off, mut ticks) = (0i32, nearest(center(&car(&mut s, 0).pos)), 0, 0);
-        while travelled < line.len() as i32 && ticks < 60 * 300 {
+        let (mut travelled, mut last, mut off, mut ticks) = (0i32, nearest(car(&mut s, 0).center()), 0, 0);
+        while travelled < line.len() as i32 && ticks < 60 * 1500 {
             let c = car(&mut s, 0);
-            let (p, f, v) = (center(&c.pos), forward(&c.pos), c.velocity().length());
+            let (p, f, v) = (c.center(), forward(&c.pos), c.velocity().length());
             let i = nearest(p);
             travelled += (i as i32 - last as i32 + line.len() as i32 / 2).rem_euclid(line.len() as i32) - line.len() as i32 / 2;
             last = i;
             // Virage le plus serré sur la distance de freinage
             let turn = |k: usize| (at(k + 36) - at(k + 18)).normalize().angle_between((at(k + 18) - at(k)).normalize()) / 18.0;
-            let limit = (0..(40.0 + v * v / 12.0) as usize).step_by(4).map(|k| (5.0 / turn(i + line.len() - 24 + k).max(1e-3) + (k as f32 - 24.0).max(0.0) * 8.0).sqrt());
-            let limit = limit.fold(45.0, f32::min);
+            let limit = (0..(40.0 + v * v / 12.0) as usize).step_by(4).map(|k| (pace / turn(i + line.len() - 24 + k).max(1e-3) + (k as f32 - 24.0).max(0.0) * 8.0).sqrt());
+            let limit = limit.fold(if track.half().0 > 3000.0 { 34.0 } else { 45.0 }, f32::min);
             let to = at(i + 6 + (v * 0.45) as usize) - p.with_y(0.0);
             let side = f.z * to.x - f.x * to.z;
             let wanted = (side / to.length_squared().max(1.0) * 5.8).clamp(-0.6, 0.6);
             c.keys = if v < limit { THROTTLE } else if v > limit + 1.5 { BRAKE } else { 0 }
                 | if wanted > c.steer + 0.01 { LEFT } else if wanted < c.steer - 0.01 { RIGHT } else { 0 };
-            off += matches!(TRACK.surface(p.x, p.z), Surface::Grass | Surface::Gravel) as i32;
+            off += matches!(track.surface(p.x, p.z), Surface::Grass | Surface::Gravel) as i32;
             s.tick();
             ticks += 1;
         }
         let c = car(&mut s, 0);
-        println!("tour: {travelled} m en {:.1} s, hors piste {off} ticks, dégâts {}", ticks as f32 * TICK, damage(c));
-        assert!(travelled >= line.len() as i32, "bloqué à {}", center(&c.pos));
+        println!("tour de {} m : {travelled} m en {:.1} s, hors piste {off} ticks, dégâts {}", line.len(), ticks as f32 * TICK, damage(c));
+        assert!(travelled >= line.len() as i32, "bloqué à {}", c.center());
         assert!(off < 60 && damage(c) < 0.01);
+    }
+
+    /// Le même pilote prudent descend tout le col sans toucher un rail.
+    #[test]
+    fn autopilot_descends_the_mountain_pass() {
+        let line = &TOUGE.line;
+        let mut s = Sim { track: &TOUGE, cars: vec![None] };
+        s.spawn_at_start(0, Look::default());
+        let at = |i: usize| line[i.min(line.len() - 1)].with_y(0.0);
+        let (mut i, mut off, mut ticks) = (20, 0, 0);
+        while i + 10 < line.len() && ticks < 60 * 900 {
+            let c = car(&mut s, 0);
+            let (p, f, v) = (c.center(), forward(&c.pos), c.velocity().length());
+            let d = |k: &usize| at(*k).distance_squared(p.with_y(0.0));
+            i = (i.saturating_sub(5)..(i + 15).min(line.len())).min_by(|a, b| d(a).total_cmp(&d(b))).unwrap();
+            let turn = |k: usize| (at(k + 12) - at(k + 6)).angle_between(at(k + 6) - at(k)) / 6.0;
+            let limit = (0..(20.0 + v * v / 8.0) as usize)
+                .step_by(3)
+                .filter(|k| i + k + 12 < line.len())
+                .map(|k| (4.0 / turn((i + k).saturating_sub(6)).max(1e-3) + (k as f32 - 8.0).max(0.0) * 6.0).sqrt())
+                .fold(28.0, f32::min);
+            let to = at(i + 4 + (v * 0.4) as usize) - p.with_y(0.0);
+            let side = f.z * to.x - f.x * to.z;
+            let wanted = (side / to.length_squared().max(1.0) * 5.8).clamp(-0.6, 0.6);
+            c.keys = if v < limit { THROTTLE } else if v > limit + 1.0 { BRAKE } else { 0 }
+                | if wanted > c.steer + 0.01 { LEFT } else if wanted < c.steer - 0.01 { RIGHT } else { 0 };
+            off += (TOUGE.surface(p.x, p.z) != Surface::Asphalt) as i32;
+            s.tick();
+            ticks += 1;
+        }
+        let c = car(&mut s, 0);
+        println!("col: {i} m sur {} en {:.1} s, hors route {off} ticks, dégâts {}", line.len(), ticks as f32 * TICK, damage(c));
+        assert!(i + 10 >= line.len(), "bloqué à {i} m, {}", c.center());
+        assert!(off < 30 && damage(c) < 0.01);
+    }
+
+    #[test]
+    fn repairing_below_the_pass_brings_the_car_back_on_the_road() {
+        let mut s = Sim { track: &TOUGE, cars: vec![None] };
+        let (p, q) = (TOUGE.line[1000], TOUGE.line[1010]);
+        let out = (q - p).cross(Vec3::Y).normalize() * 18.0;
+        s.spawn(0, vec3(p.x + out.x, TOUGE.ground(p.x + out.x, p.z + out.z).0 + 1.0, p.z + out.z), 0.0, Look::default());
+        s.reset(0);
+        let c = car(&mut s, 0).center();
+        assert_eq!(TOUGE.surface(c.x, c.z), Surface::Asphalt);
+    }
+
+    /// Vitesse perdue et écart latéral d'un freinage d'urgence en braquant, avec ou sans ABS.
+    #[test]
+    fn abs_keeps_steering_and_stops_shorter() {
+        let stop = |extra: u8| {
+            let mut s = sim(vec![], 1);
+            run(&mut s, 1.0);
+            car(&mut s, 0).vel = [Vec3::Z * 30.0; NODES];
+            let from = car(&mut s, 0).center().z;
+            car(&mut s, 0).keys = BRAKE | extra;
+            let mut locked = false;
+            while car(&mut s, 0).velocity().z > 1.5 {
+                s.tick();
+                locked |= car(&mut s, 0).limits & 15 != 0;
+            }
+            assert!(locked);
+            let straight = car(&mut s, 0).center().z - from;
+            let mut s = sim(vec![], 1);
+            run(&mut s, 1.0);
+            car(&mut s, 0).vel = [Vec3::Z * 30.0; NODES];
+            car(&mut s, 0).keys = BRAKE | LEFT | extra;
+            run(&mut s, 1.6);
+            (straight, car(&mut s, 0).center().x)
+        };
+        let (with, without) = (stop(0), stop(NO_ABS));
+        println!("freinage à 108 km/h : ABS {with:?}, sans {without:?} (distance, déport en braquant)");
+        assert!(with.0 < without.0 - 3.0 && with.1 > without.1 * 1.3);
+    }
+
+    /// Écart entre le cap et la route suivie, en degrés.
+    fn drift(c: &Car) -> f32 {
+        let (f, v) = (forward(&c.pos).with_y(0.0), c.velocity().with_y(0.0));
+        if v.length() < 3.0 { 0.0 } else { f.angle_between(v).to_degrees() }
+    }
+
+    /// Plein gaz et volant à fond, puis brusque changement de direction : (dérive maximale, accélération latérale, dérive une fois les touches relâchées).
+    fn swerve(model: u8, realistic: bool, speed: f32) -> (f32, f32, f32) {
+        let mut s = sim(vec![], 1);
+        s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+        run(&mut s, 1.0);
+        let c = car(&mut s, 0);
+        (c.vel, c.realistic) = ([Vec3::Z * speed; NODES], realistic);
+        let (mut worst, mut pull) = (0.0f32, 0.0f32);
+        for (keys, seconds) in [(THROTTLE | LEFT, 2.5), (THROTTLE | RIGHT, 2.5), (LEFT, 1.0), (0, 1.5)] {
+            for _ in 0..(seconds / TICK) as i32 {
+                car(&mut s, 0).keys = keys;
+                let before = car(&mut s, 0).velocity();
+                s.tick();
+                let c = car(&mut s, 0);
+                worst = worst.max(drift(c));
+                let v = c.velocity();
+                pull += (v - before).dot(v.cross(Vec3::Y).normalize_or_zero()).abs() / TICK / (7.5 / TICK);
+            }
+        }
+        let (_, up) = wheel_frame(&car(&mut s, 0).pos, 0, 0.0);
+        assert!(up.y > 0.95, "{} se retourne", SPECS[model as usize].name);
+        (worst, pull, drift(car(&mut s, 0)))
+    }
+
+    /// Un joueur au clavier lance un drift au frein à main puis l'entretient :
+    /// (angle atteint frein à main tiré, secondes tenues entre 12 et 60 degrés, contre-braquage automatique, angle maximal).
+    fn drift_run(model: u8, assist: f32) -> (f32, f32, f32, f32) {
+        let mut s = sim(vec![], 1);
+        s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+        run(&mut s, 1.0);
+        let c = car(&mut s, 0);
+        (c.vel, c.realistic, c.assist) = ([Vec3::Z * 22.0; NODES], true, assist);
+        let (mut reached, mut held, mut turned, mut last, mut worst) = (0.0f32, 0.0, 0.0f32, 0.0, 0.0f32);
+        for t in 0..60 * 8 {
+            let c = car(&mut s, 0);
+            let angle = drift(c);
+            let soon = angle + (angle - last) * 18.0; // angle prévu dans 0,3 s
+            (last, worst) = (angle, worst.max(angle));
+            c.keys = match t {
+                0..24 => LEFT,
+                24..54 => LEFT | HANDBRAKE,
+                54..60 => HANDBRAKE,
+                _ if soon > 34.0 => THROTTLE | RIGHT,
+                _ if soon < 22.0 => THROTTLE | LEFT,
+                _ => THROTTLE,
+            };
+            if t == 59 {
+                (reached, turned) = (angle, -c.steer);
+            }
+            held += if t >= 60 && (12.0..60.0).contains(&angle) { TICK } else { 0.0 };
+            s.tick();
+        }
+        (reached, held, turned, worst)
+    }
+
+    #[test]
+    fn handbrake_starts_a_drift_the_player_can_hold() {
+        for name in ["AE86", "FC3S", "180SX", "BRZ", "R34", "Alpina"] {
+            let model = SPECS.iter().position(|s| s.name.contains(name)).unwrap();
+            for assist in [1.0, 0.5, 0.0] {
+                let run = drift_run(model as u8, assist);
+                println!("drift {name}, aide {assist} : {run:.2?} (angle, secondes tenues, contre-braquage automatique, maximum)");
+                // Les roues ne redressent pas tant que le frein à main est tiré, et la glisse dure.
+                assert!(run.0 > 25.0 && run.1 > 1.0 && run.2 < 0.02);
+                // Avec l'aide, contre-braquer rattrape toujours la voiture.
+                assert!(assist == 0.0 || run.3 < 85.0);
+            }
+        }
+    }
+
+    #[test]
+    fn grip_setting_changes_cornering_and_braking() {
+        for realistic in [false, true] {
+            let run_with = |grip: f32, keys: u8| {
+                let mut s = sim(vec![], 1);
+                run(&mut s, 1.0);
+                let c = car(&mut s, 0);
+                (c.vel, c.realistic, c.grip, c.keys) = ([Vec3::Z * 30.0; NODES], realistic, grip, keys);
+                run(&mut s, 1.2);
+                let c = car(&mut s, 0);
+                let (_, up) = wheel_frame(&c.pos, 0, 0.0);
+                assert!(up.y > 0.95, "se retourne à {grip}");
+                (c.velocity().x.atan2(c.velocity().z).to_degrees(), c.velocity().length())
+            };
+            let [low, normal, high] = [0.5, 1.0, 1.5].map(|g| (run_with(g, LEFT).0, run_with(g, BRAKE).1));
+            println!("réaliste {realistic}, adhérence 50/100/150 % : {low:.1?} {normal:.1?} {high:.1?} (degrés tournés, m/s après freinage)");
+            assert!(low.0 < normal.0 && normal.0 < high.0 && low.1 > normal.1 && normal.1 > high.1);
+        }
+    }
+
+    #[test]
+    fn skyline_front_torque_follows_the_throttle() {
+        for name in ["R32", "R34", "AE86"] {
+            let model = SPECS.iter().position(|s| s.name.contains(name)).unwrap() as u8;
+            let mut s = sim(vec![], 1);
+            s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+            run(&mut s, 1.0);
+            let idle = car(&mut s, 0).front_torque;
+            car(&mut s, 0).keys = THROTTLE;
+            let mut peak = 0.0f32;
+            for _ in 0..180 {
+                s.tick();
+                peak = peak.max(car(&mut s, 0).front_torque);
+            }
+            car(&mut s, 0).keys = 0;
+            run(&mut s, 1.0);
+            let lifted = car(&mut s, 0).front_torque;
+            println!("couple avant {name} : repos {idle:.1}, maximum {peak:.1}, gaz lâchés {lifted:.1} kg·m");
+            assert!(idle < 0.1 && lifted < 0.1);
+            assert!(if name == "AE86" { peak == 0.0 } else { (10.0..45.0).contains(&peak) });
+        }
+    }
+
+    #[test]
+    fn realistic_cars_hold_the_road() {
+        let mut bad = false;
+        for model in 0..SPECS.len() as u8 {
+            for speed in [15.0, 28.0, 45.0] {
+                let (old, new) = (swerve(model, false, speed), swerve(model, true, speed));
+                println!("{} à {:.0} km/h : classique {old:.1?}, réaliste {new:.1?} (dérive en degrés, m/s²)", SPECS[model as usize].name, speed * 3.6);
+                bad |= new.0 > 35.0 || new.2 > 8.0;
+            }
+        }
+        assert!(!bad);
+    }
+
+    #[test]
+    fn abs_lets_the_car_turn_in_both_modes() {
+        for realistic in [false, true] {
+            let turned = |keys: u8| {
+                let mut s = sim(vec![], 1);
+                run(&mut s, 1.0);
+                let c = car(&mut s, 0);
+                (c.vel, c.realistic, c.keys) = ([Vec3::Z * 35.0; NODES], realistic, keys);
+                run(&mut s, 1.5);
+                let c = car(&mut s, 0);
+                let v = c.velocity();
+                (v.x.atan2(v.z).to_degrees(), v.length(), drift(c))
+            };
+            let (rolling, braking) = (turned(LEFT), turned(LEFT | BRAKE));
+            println!("réaliste {realistic} : roue libre {rolling:.1?}, ABS {braking:.1?} (degrés tournés, m/s, dérive)");
+            assert!(braking.0 > rolling.0 * 0.8 && braking.1 < rolling.1 - 4.0 && braking.2 < 15.0);
+        }
+    }
+
+    #[test]
+    fn automatic_gearbox_cuts_the_throttle_while_shifting() {
+        let mut s = sim(vec![], 1);
+        run(&mut s, 1.0);
+        car(&mut s, 0).keys = THROTTLE;
+        let (mut cuts, mut gained, mut was) = (0, f32::MIN, false);
+        for _ in 0..60 * 12 {
+            let before = car(&mut s, 0).velocity().z;
+            s.tick();
+            let c = car(&mut s, 0);
+            if c.is_shifting() {
+                cuts += !was as i32;
+                if was {
+                    gained = gained.max(c.velocity().z - before);
+                }
+            }
+            was = c.is_shifting();
+        }
+        let c = car(&mut s, 0);
+        println!("{cuts} passages, rapport {} à {} m/s, gain pendant un passage {gained}", c.engaged + 1, c.velocity().z);
+        assert!(gained <= 0.0 && cuts == c.engaged as i32 && cuts >= 3);
+    }
+
+    #[test]
+    fn traction_control_prevents_wheelspin_on_a_powerful_car() {
+        let model = SPECS.iter().position(|s| s.name.contains("F40")).unwrap() as u8;
+        let launch = |extra: u8| {
+            let mut s = sim(vec![], 1);
+            s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+            run(&mut s, 1.0);
+            car(&mut s, 0).keys = THROTTLE | extra;
+            run(&mut s, 3.0);
+            (car(&mut s, 0).velocity().length(), car(&mut s, 0).center().x)
+        };
+        let (with, without) = (launch(0), launch(NO_TCS));
+        println!("F40, 3 s plein gaz : TCS {with:?}, sans {without:?}");
+        assert!(with.0 > without.0 + 1.0 && without.1.abs() < 1.5);
+    }
+
+    #[test]
+    fn turbo_takes_time_to_spool_and_dies_off_throttle() {
+        let mut s = sim(vec![], 1);
+        run(&mut s, 1.0);
+        car(&mut s, 0).keys = THROTTLE;
+        run(&mut s, 0.3);
+        let early = car(&mut s, 0).boost;
+        run(&mut s, 2.5);
+        let full = car(&mut s, 0).boost;
+        car(&mut s, 0).keys = 0;
+        run(&mut s, 0.5);
+        println!("turbo : {early} puis {full} puis {}", car(&mut s, 0).boost);
+        assert!(early < 0.2 && full > 0.7 && car(&mut s, 0).boost == 0.0);
     }
 
     #[test]
@@ -630,7 +1256,7 @@ mod tests {
         car(&mut s, 0).vel = [vec3(6.5, 0.0, 24.0); NODES];
         run(&mut s, 1.5);
         let c = car(&mut s, 0);
-        println!("rail: v={} x={} dégâts={}", c.velocity(), center(&c.pos).x, damage(c));
+        println!("rail: v={} x={} dégâts={}", c.velocity(), c.center().x, damage(c));
         assert!(c.velocity().z > 10.0 && c.pos.iter().all(|p| p.x < 3.2));
     }
 

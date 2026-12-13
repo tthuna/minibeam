@@ -2,12 +2,13 @@
 
 use crate::physics::WHEEL_RADIUS;
 use crate::render::{Vertex, MAX_SPRITES};
-use crate::track::{Surface, TRACK};
+use crate::track::{self, Surface};
 use macroquad::prelude::*;
 use std::collections::VecDeque;
 
 const MAX_PUFFS: usize = 700;
-const MAX_MARKS: usize = MAX_SPRITES - MAX_PUFFS;
+/// 64 places restent pour les halos des phares.
+const MAX_MARKS: usize = MAX_SPRITES - MAX_PUFFS - 64;
 
 struct Puff {
     pos: Vec3,
@@ -61,7 +62,7 @@ impl Effects {
             }
         }
         let side = c.velocity.cross(Vec3::Y).normalize_or_zero() * 0.10;
-        let on_ground = |p: Vec3| vec3(p.x, TRACK.ground(p.x, p.z).0 + 0.015, p.z);
+        let on_ground = |p: Vec3| vec3(p.x, track::current().ground(p.x, p.z).0 + 0.015, p.z);
         let edge = (on_ground(c.center - side), on_ground(c.center + side));
         let Some(last) = self.trail.get(&key).copied() else {
             self.trail.insert(key, edge);

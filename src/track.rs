@@ -1,14 +1,55 @@
-//! Circuit de Nevers Magny-Cours : relief, nature du sol et obstacles.
-//! Les fichiers viennent de tools/build_track.py (OpenStreetMap et IGN).
+//! Circuits : relief, nature du sol et obstacles.
+//! Les fichiers de Magny-Cours viennent de tools/build_track.py (OpenStreetMap et IGN).
 
 use crate::physics::Obb;
-use macroquad::math::{vec3, Mat3, Vec3};
+use macroquad::math::{ivec2, vec3, IVec2, Mat3, Vec3};
 use macroquad::texture::Image;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
 pub static TRACK: LazyLock<Track> = LazyLock::new(Track::load);
-pub static SURFACE_PNG: &[u8] = include_bytes!("../assets/surface.png");
-pub static ALONG_PNG: &[u8] = include_bytes!("../assets/along.png");
+pub static TOUGE: LazyLock<Track> = LazyLock::new(crate::touge::build);
+pub static SPA: LazyLock<Track> = LazyLock::new(crate::circuit::spa);
+pub static MONTREAL: LazyLock<Track> = LazyLock::new(crate::circuit::montreal);
+pub static NORDSCHLEIFE: LazyLock<Track> = LazyLock::new(crate::circuit::nordschleife);
+pub static AUTOBAHN: LazyLock<Track> = LazyLock::new(crate::circuit::autobahn);
+
+/// Nom et description de chaque circuit ; l'indice circule sur le réseau.
+pub const MAPS: [(&str, &str); 6] = [
+    ("Magny-Cours", "Circuit de Nevers Magny-Cours"),
+    ("Mont Haruna", "Route 33 du mont Haruna, Japon"),
+    ("Spa-Francorchamps", "Circuit de Spa-Francorchamps, Belgique"),
+    ("Montréal 1988", "Circuit Gilles-Villeneuve, tracé de 1988"),
+    ("Nordschleife", "Nürburgring Nordschleife, Allemagne"),
+    ("Autobahn A 5", "Autobahn A 5, Darmstadt - Francfort"),
+];
+
+pub fn get(map: u8) -> &'static Track {
+    match map {
+        0 => &TRACK,
+        1 => &TOUGE,
+        2 => &SPA,
+        3 => &MONTREAL,
+        4 => &NORDSCHLEIFE,
+        _ => &AUTOBAHN,
+    }
+}
+
+/// Circuit affiché par ce joueur : celui de l'hôte.
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+pub fn current_map() -> u8 {
+    CURRENT.load(Ordering::Relaxed)
+}
+
+pub fn set_current_map(map: u8) {
+    CURRENT.store(map, Ordering::Relaxed);
+}
+
+pub fn current() -> &'static Track {
+    get(current_map())
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Surface {
@@ -30,19 +71,59 @@ impl Surface {
     }
 }
 
+/// Côté d'une tuile des cartes de surface, et nombre de tuiles par rangée de l'image.
+pub const TILE: usize = 64;
+pub const COLUMNS: usize = 64;
+/// Côté, en mailles, des blocs de relief qui peuvent être dessinés d'un seul tenant.
+pub const BLOCK: usize = 8;
+/// Maille de rangement des obstacles.
+const BIN: f32 = 32.0;
+
+/// Cartes de surface découpées : seules les tuiles proches de la piste existent, les autres renvoient à la tuile 0.
+pub struct Tiles {
+    pub size: (usize, usize),
+    pub index: Vec<u16>,
+}
+
+impl Tiles {
+    /// Rang du pixel (x, z) du circuit dans l'image des tuiles.
+    pub fn pixel(&self, x: usize, z: usize) -> usize {
+        let tile = self.index[z / TILE * self.size.0 + x / TILE] as usize;
+        (tile / COLUMNS * TILE + z % TILE) * COLUMNS * TILE + tile % COLUMNS * TILE + x % TILE
+    }
+}
+
 #[derive(Default)]
 pub struct Track {
     /// Nombre de points du relief en x et en z ; 0 = sol plat infini (tests).
     pub size: (usize, usize),
     pub cell: f32,
-    heights: Vec<f32>,
-    surface: Vec<u8>,
-    kerb: Vec<u8>,
+    pub heights: Vec<f32>,
+    /// Blocs de relief plats, loin de la piste ; vide, tout est dessiné finement.
+    pub coarse: Vec<bool>,
+    /// Cartes RGBA de 1 m par pixel, lues aussi par le shader du terrain.
+    pub surface: Vec<u8>,
+    pub kerb: Vec<u8>,
+    /// Découpage des deux cartes ; absent, elles couvrent tout le terrain.
+    pub tiles: Option<Tiles>,
     pub boxes: Vec<Obb>,
+    /// Obstacles à portée de chaque maille du sol ; vide, on les parcourt tous.
+    pub bins: HashMap<IVec2, Vec<u32>>,
     /// Places de départ : position au sol et cap.
     pub grid: Vec<(Vec3, f32)>,
     /// Abscisse de la ligne de départ, en mètres.
     pub start: f32,
+    /// Milieu de la route, un point par mètre (vide à Magny-Cours : voir `outline`).
+    pub line: Vec<Vec3>,
+    /// Tracé simplifié pour la mini-carte.
+    pub outline: Vec<Vec3>,
+    /// Route de montagne ouverte, et non circuit fermé.
+    pub mountain: bool,
+    /// Autoroute : marquage des voies au lieu de celui d'un circuit.
+    pub motorway: bool,
+    /// Écart des places de la grille à l'axe de la piste.
+    pub lane: f32,
+    pub decor: Option<crate::touge::Decor>,
 }
 
 impl Track {
@@ -61,17 +142,57 @@ impl Track {
             .collect();
         let grid = take(8 * 4).chunks_exact(4).map(|g| (vec3(g[0], g[1], g[2]), g[3])).collect();
         let start = take(1)[0];
-        let image = |png| Image::from_file_with_format(png, None).expect("carte de surface").bytes;
-        Track {
+        let image = |png: &[u8]| Image::from_file_with_format(png, None).expect("carte de surface").bytes;
+        let mut track = Track {
             size: (size[0], size[1]),
             cell,
             heights,
-            surface: image(SURFACE_PNG),
-            kerb: image(ALONG_PNG),
+            surface: image(include_bytes!("../assets/surface.png")),
+            kerb: image(include_bytes!("../assets/along.png")),
             boxes,
             grid,
             start,
+            lane: 3.2,
+            ..Default::default()
+        };
+        track.outline = track.centerline().into_iter().step_by(8).collect();
+        track
+    }
+
+    /// Points du tracé à dessiner sur la mini-carte, et espacement à garder entre eux.
+    pub fn path(&self) -> (&[Vec3], usize) {
+        if self.line.is_empty() { (&self.outline, 1) } else { (&self.line, (self.line.len() / 700).max(8)) }
+    }
+
+    /// Range les obstacles par maille, marge d'une voiture comprise.
+    pub fn sort_boxes(&mut self) {
+        for (k, b) in self.boxes.iter().enumerate() {
+            let r = b.half[0].max(b.half[1]).max(b.half[2]) + 8.0;
+            let cell = |v: f32| (v / BIN).floor() as i32;
+            for x in cell(b.center.x - r)..=cell(b.center.x + r) {
+                for z in cell(b.center.z - r)..=cell(b.center.z + r) {
+                    self.bins.entry(ivec2(x, z)).or_default().push(k as u32);
+                }
+            }
         }
+    }
+
+    /// Obstacles qui peuvent toucher une voiture centrée en `at`.
+    pub fn near(&self, at: Vec3) -> Vec<Obb> {
+        let close = |b: &&Obb| (b.center - at).length() < b.half[0].max(b.half[1]).max(b.half[2]) + 8.0;
+        if self.bins.is_empty() {
+            return self.boxes.iter().filter(close).copied().collect();
+        }
+        let cell = ivec2((at.x / BIN).floor() as i32, (at.z / BIN).floor() as i32);
+        self.bins.get(&cell).into_iter().flatten().map(|k| &self.boxes[*k as usize]).filter(close).copied().collect()
+    }
+
+    /// Au col et sur les circuits calculés, une voiture sortie de la route ne peut pas toujours remonter : où la reposer, et dans quel sens.
+    pub fn rescue(&self, at: Vec3) -> Option<(Vec3, f32)> {
+        let gap = |p: &Vec3| p.distance_squared(at);
+        let i = (0..self.line.len()).min_by(|a, b| gap(&self.line[*a]).total_cmp(&gap(&self.line[*b])))?;
+        let (from, to) = (self.line[i.saturating_sub(1)], self.line[(i + 1).min(self.line.len() - 1)]);
+        (self.surface(at.x, at.z) != Surface::Asphalt).then(|| (self.line[i], (to.x - from.x).atan2(to.z - from.z)))
     }
 
     #[cfg(test)]
@@ -79,8 +200,7 @@ impl Track {
         Box::leak(Box::new(Track { boxes, ..Default::default() }))
     }
 
-    /// Milieu de la piste, un point par mètre dans le sens de la course.
-    #[cfg(test)]
+    /// Milieu de la piste relu dans les cartes, un point par mètre dans le sens de la course.
     pub fn centerline(&self) -> Vec<Vec3> {
         let (hx, hz) = self.half();
         let mut line = std::collections::BTreeMap::new();
@@ -129,7 +249,8 @@ impl Track {
             return if self.size.0 == 0 { Surface::Asphalt } else { Surface::Grass };
         }
         // Cartes de 1 m par pixel ; encodage décrit dans build_track.py
-        let i = ((z + hz) as usize * (hx * 2.0) as usize + (x + hx) as usize) * 4;
+        let (px, pz) = ((x + hx) as usize, (z + hz) as usize);
+        let i = 4 * self.tiles.as_ref().map_or(pz * (hx * 2.0) as usize + px, |t| t.pixel(px, pz));
         let s = &self.surface[i..i + 4];
         let track = (s[0] as f32 * 256.0 + s[1] as f32) / 65535.0 * 128.0 - 64.0;
         if track < 0.0 {
