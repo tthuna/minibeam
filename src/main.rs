@@ -246,7 +246,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             lights = !lights;
             app.audio.play(Sound::Click, 0.6);
         }
-        net::send_keys(&socket, host, keys, net::Setup { gear, lights, realistic: app.prefs.realistic }, app.look);
+        net::send_keys(&socket, host, keys, net::Setup { gear, lights, realistic: app.prefs.realistic, assist: app.prefs.assist }, app.look);
         net::receive(&socket, |data, from| {
             let Some(s) = net::decode(data).filter(|_| from == host) else { return };
             // L'hôte a redémarré : ses ticks repartent de zéro.

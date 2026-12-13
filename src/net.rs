@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MB8";
+const MAGIC: &[u8; 3] = b"MB9";
 /// Bit ajouté au rapport quand les phares sont allumés, et au circuit quand il fait nuit.
 const LIT: u8 = 128;
 /// Bit ajouté au rapport en conduite réaliste.
@@ -115,12 +115,14 @@ pub struct Setup {
     pub gear: u8,
     pub lights: bool,
     pub realistic: bool,
+    /// Aide au redressement, de 0 à 10.
+    pub assist: u8,
 }
 
 pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, setup: Setup, look: Look) {
     let gear = setup.gear | setup.lights as u8 * LIT | setup.realistic as u8 * REAL;
     // Une perte est sans effet : l'état complet repart à l'image suivante.
-    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear, look.model, look.paint, look.wheels], host);
+    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear, setup.assist, look.model, look.paint, look.wheels], host);
 }
 
 /// Vide la file de réception d'un socket non bloquant.
@@ -164,7 +166,7 @@ fn serve(socket: UdpSocket) {
             }
         }
         receive(&socket, |data, from| {
-            let Some(&[keys, gear, ref rest @ ..]) = data.strip_prefix(MAGIC) else { return };
+            let Some(&[keys, gear, assist, ref rest @ ..]) = data.strip_prefix(MAGIC) else { return };
             let Some(look) = look(rest) else { return };
             let known = clients.iter().position(|c| c.is_some_and(|c| c.0 == from));
             let Some(slot) = known.or_else(|| clients.iter().position(|c| c.is_none())) else { return };
@@ -180,6 +182,7 @@ fn serve(socket: UdpSocket) {
                 car.keys = keys;
                 car.gear = (gear & !(LIT | REAL)).min(GEARS);
                 car.realistic = gear & REAL != 0;
+                car.assist = assist.min(10) as f32 / 10.0;
                 car.lights = gear & LIT != 0;
             }
         });
@@ -230,7 +233,7 @@ mod tests {
         sockets[0].send_to(b"n'importe quoi", host).unwrap();
         let mut last: [[Option<Snapshot>; 2]; 2] = Default::default();
         for _ in 0..180 {
-            send_keys(&sockets[0], host, THROTTLE, Setup { gear: 2, lights: true, realistic: true }, Look { model: 2, paint: 3, wheels: 1 });
+            send_keys(&sockets[0], host, THROTTLE, Setup { gear: 2, lights: true, realistic: true, assist: 10 }, Look { model: 2, paint: 3, wheels: 1 });
             send_keys(&sockets[1], host, 0, Setup::default(), Look::default());
             for (s, seen) in sockets.iter().zip(&mut last) {
                 receive(s, |d, _| {

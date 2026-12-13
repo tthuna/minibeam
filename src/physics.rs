@@ -148,6 +148,12 @@ const SHIFT_TIME: f32 = 0.28;
 /// Glissement qui donne la tenue maximale d'un pneu en conduite réaliste, en radians (7 degrés).
 const PEAK: f32 = 0.125;
 
+/// Braquage maximal en contre-braquant, en radians (52 degrés, comme une voiture de drift).
+const LOCK: f32 = 0.9;
+
+/// Part de l'aide qui reste pendant une glissade lancée au frein à main.
+const DRIFT_HELP: f32 = 0.5;
+
 /// Tenue latérale d'un pneu réaliste, de -1 à 1 : progressive jusqu'à `peak`, puis légèrement décroissante.
 fn cornering(slip: f32, peak: f32) -> f32 {
     let s = slip.abs() / peak;
@@ -206,6 +212,10 @@ pub struct Car {
     shifting: f32,
     /// Conduite réaliste plutôt que classique.
     pub realistic: bool,
+    /// Aide au redressement en conduite réaliste, de 0 à 1.
+    pub assist: f32,
+    /// Glissade lancée au frein à main : l'aide reste en retrait jusqu'à ce que la voiture soit droite.
+    drifting: bool,
     pub look: Look,
     pub lights: bool,
     /// Pression du turbo, de 0 à 1.
@@ -293,6 +303,8 @@ impl Car {
             next: 0,
             shifting: 0.0,
             realistic: false,
+            assist: 1.0,
+            drifting: false,
             look,
             lights: false,
             boost: 0.0,
@@ -393,12 +405,14 @@ impl Car {
         }
     }
 
-    /// Braquage voulu en conduite réaliste. Le volant suit de lui-même la route des roues avant (chasse) :
+    /// Braquage voulu en conduite réaliste. Avec l'aide, le volant suit de lui-même la route des roues avant :
     /// il contre-braque dans une glissade, et une touche demande au plus la tenue maximale du pneu.
-    fn steering(&self, input: f32, speed: f32) -> f32 {
+    /// Sans elle, les roues ne tournent que si le joueur le demande.
+    fn steering(&mut self, input: f32, speed: f32) -> f32 {
         let pace = speed.abs();
         let slow = input * 0.6 / (1.0 + pace * 0.05);
         if speed < 4.0 {
+            self.drifting = false;
             return slow;
         }
         let f = forward(&self.pos);
@@ -408,9 +422,23 @@ impl Car {
             let v = self.vel[node(0, 0, plane)] + self.vel[node(2, 0, plane)];
             v.dot(left).atan2(v.dot(f))
         };
-        // Arrière qui décroche au-delà de 10 degrés : le volant en demande moins, puis contre-braque.
-        let slide = ((-course(1) * input - 0.17) / 0.17).clamp(0.0, 1.0);
-        let wanted = (course(4) + input * PEAK * (1.0 - 1.5 * slide)).clamp(-0.6, 0.6);
+        let (front, rear) = (course(4), course(1));
+        let pulled = self.keys & HANDBRAKE != 0;
+        self.drifting = pulled || (self.drifting && rear.abs() > 0.07);
+        let help = self.assist * if pulled { 0.0 } else if self.drifting { DRIFT_HELP } else { 1.0 };
+        let wanted = if input * front > 0.0 {
+            // Contre-braquer à la main donne tout l'angle que la glissade réclame.
+            front + input * PEAK
+        } else if input != 0.0 {
+            // Arrière qui décroche, au-delà de 10 degrés à pleine aide, bien plus tard à aide réduite :
+            // le volant en demande moins, puis contre-braque.
+            let slide = ((-rear * input - 0.17 - 0.5 * (1.0 - help)) / 0.17).clamp(0.0, 1.0);
+            let helped = front + input * PEAK * (1.0 - 1.5 * slide);
+            slow + (helped - slow) * (help * 2.5).min(1.0)
+        } else {
+            front * help
+        };
+        let wanted = wanted.clamp(-LOCK, LOCK);
         slow + (wanted - slow) * ((speed - 4.0) / 6.0).min(1.0)
     }
 
@@ -426,7 +454,8 @@ impl Car {
         let throttle = key(THROTTLE) && !self.is_shifting();
         // Rapport engagé, comme un choix manuel
         let gear = self.engaged + 1;
-        self.steer += (wanted - self.steer).clamp(-2.5 * DT, 2.5 * DT);
+        let pace = if self.realistic { 4.5 } else { 2.5 };
+        self.steer += (wanted - self.steer).clamp(-pace * DT, pace * DT);
 
         // La touche frein passe en marche arrière une fois la voiture arrêtée.
         if spec.boost > 0.0 {
@@ -1027,6 +1056,52 @@ mod tests {
         let (_, up) = wheel_frame(&car(&mut s, 0).pos, 0, 0.0);
         assert!(up.y > 0.95, "{} se retourne", SPECS[model as usize].name);
         (worst, pull, drift(car(&mut s, 0)))
+    }
+
+    /// Un joueur au clavier lance un drift au frein à main puis l'entretient :
+    /// (angle atteint frein à main tiré, secondes tenues entre 12 et 60 degrés, contre-braquage automatique, angle maximal).
+    fn drift_run(model: u8, assist: f32) -> (f32, f32, f32, f32) {
+        let mut s = sim(vec![], 1);
+        s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+        run(&mut s, 1.0);
+        let c = car(&mut s, 0);
+        (c.vel, c.realistic, c.assist) = ([Vec3::Z * 22.0; NODES], true, assist);
+        let (mut reached, mut held, mut turned, mut last, mut worst) = (0.0f32, 0.0, 0.0f32, 0.0, 0.0f32);
+        for t in 0..60 * 8 {
+            let c = car(&mut s, 0);
+            let angle = drift(c);
+            let soon = angle + (angle - last) * 18.0; // angle prévu dans 0,3 s
+            (last, worst) = (angle, worst.max(angle));
+            c.keys = match t {
+                0..24 => LEFT,
+                24..54 => LEFT | HANDBRAKE,
+                54..60 => HANDBRAKE,
+                _ if soon > 34.0 => THROTTLE | RIGHT,
+                _ if soon < 22.0 => THROTTLE | LEFT,
+                _ => THROTTLE,
+            };
+            if t == 59 {
+                (reached, turned) = (angle, -c.steer);
+            }
+            held += if t >= 60 && (12.0..60.0).contains(&angle) { TICK } else { 0.0 };
+            s.tick();
+        }
+        (reached, held, turned, worst)
+    }
+
+    #[test]
+    fn handbrake_starts_a_drift_the_player_can_hold() {
+        for name in ["AE86", "FC3S", "180SX", "BRZ", "R34", "Alpina"] {
+            let model = SPECS.iter().position(|s| s.name.contains(name)).unwrap();
+            for assist in [1.0, 0.5, 0.0] {
+                let run = drift_run(model as u8, assist);
+                println!("drift {name}, aide {assist} : {run:.2?} (angle, secondes tenues, contre-braquage automatique, maximum)");
+                // Les roues ne redressent pas tant que le frein à main est tiré, et la glisse dure.
+                assert!(run.0 > 25.0 && run.1 > 1.2 && run.2 < 0.02);
+                // Avec l'aide, contre-braquer rattrape toujours la voiture.
+                assert!(assist == 0.0 || run.3 < 85.0);
+            }
+        }
     }
 
     #[test]

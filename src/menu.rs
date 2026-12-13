@@ -79,7 +79,8 @@ fn parse_look(text: &str) -> Look {
 const FULLSCREEN: usize = VOLUMES.len();
 const GEARBOX: usize = FULLSCREEN + 1;
 const PHYSICS: usize = GEARBOX + 1;
-const TCS: usize = PHYSICS + 1;
+const ASSIST: usize = PHYSICS + 1;
+const TCS: usize = ASSIST + 1;
 const ABS: usize = TCS + 1;
 const GAUGE: usize = ABS + 1;
 const VIEW: usize = GAUGE + 1;
@@ -101,6 +102,20 @@ impl App {
         }
     }
 
+    /// Règle un curseur de la page Options, de 0 à 10.
+    fn slide(&mut self, row: usize, value: u8) {
+        if row == ASSIST {
+            if self.prefs.assist != value {
+                self.prefs.assist = value;
+                save_prefs(&self.prefs);
+            }
+        } else if self.audio.volumes[row] != value {
+            self.audio.volumes[row] = value;
+            self.audio.preview(row);
+            self.save_settings();
+        }
+    }
+
     /// Modifie une ligne de la page Options et l'enregistre.
     fn set(&mut self, row: usize, step: i32) {
         if let Some(v) = self.audio.volumes.get_mut(row) {
@@ -113,6 +128,7 @@ impl App {
             let cycle = |v: &mut u8, n: usize| *v = (*v as i32 + step).rem_euclid(n as i32) as u8;
             match row {
                 PHYSICS => self.prefs.realistic = !self.prefs.realistic,
+                ASSIST => self.prefs.assist = (self.prefs.assist as i32 + step).clamp(0, 10) as u8,
                 MIRROR => self.prefs.mirror = !self.prefs.mirror,
                 TCS => self.prefs.tcs = !self.prefs.tcs,
                 ABS => self.prefs.abs = !self.prefs.abs,
@@ -181,6 +197,9 @@ enum Page {
     Keys,
 }
 
+/// Début et longueur des curseurs, en unités d'interface.
+const SLIDER: (f32, f32) = (238.0, 130.0);
+
 /// Lignes de la page et action de la souris : (ligne survolée, clic, sens du clic sur une flèche).
 fn rows(ui: &Ui, labels: &[(String, Option<String>)], selected: usize, top: f32) -> Option<(usize, bool, i32)> {
     let k = Ui::scale();
@@ -199,6 +218,15 @@ fn rows(ui: &Ui, labels: &[(String, Option<String>)], selected: usize, top: f32)
         if let Some(value) = value.as_ref().filter(|_| compact) {
             ui.text(&ui.medium, label, (x + 16.0, y + h * 0.69), 20.0, 0.0, if on { ink } else { DIM });
             ui.text(&ui.bold, value, (x + w - 16.0, y + h * 0.69), 22.0, 1.0, ink);
+            // Pourcentage : un curseur, à glisser à la souris
+            let level = if value == "Muet" { Some(0.0) } else { value.strip_suffix(" %").and_then(|v| v.parse::<f32>().ok()) };
+            if let Some(level) = level {
+                let (sx, sw, sy) = (SLIDER.0, SLIDER.1, y + h / 2.0);
+                let knob = sx + sw * level / 100.0;
+                draw_rectangle(sx * k, (sy - 2.0) * k, sw * k, 4.0 * k, Color { a: 0.3, ..ink });
+                draw_rectangle(sx * k, (sy - 2.0) * k, (knob - sx) * k, 4.0 * k, if on { ink } else { YELLOW });
+                draw_circle(knob * k, sy * k, 7.0 * k, ink);
+            }
         } else if let Some(value) = value {
             ui.text(&ui.medium, label, (x + 16.0, y + 20.0 * fit), 17.0 * fit, 0.0, if on { ink } else { DIM });
             ui.text(&ui.bold, value, (x + w / 2.0, y + 42.0 * fit), 25.0 * fit, 0.5, ink);
@@ -228,6 +256,8 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
     let (mut page, mut selected, mut ip) = (Page::Main, 0usize, String::new());
     // Action dont on attend la nouvelle touche
     let mut waiting: Option<usize> = None;
+    // Curseur tenu à la souris
+    let mut grabbed: Option<usize> = None;
     // Phares de la voiture exposée : commande et avancement
     #[cfg(debug_assertions)]
     let mut lit = crate::dev::lights();
@@ -291,6 +321,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                     ("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())),
                     ("Boîte de vitesses".into(), Some(if app.controls.manual { "Manuelle" } else { "Automatique" }.into())),
                     ("Physique".into(), Some(if app.prefs.realistic { "Réaliste" } else { "Classique" }.into())),
+                    ("Aide au redressement".into(), Some(if app.prefs.realistic { format!("{} %", app.prefs.assist * 10) } else { "Sans effet".into() })),
                     ("Antipatinage (TCS)".into(), Some(if app.prefs.tcs { "Activé" } else { "Coupé" }.into())),
                     ("Antiblocage (ABS)".into(), Some(if app.prefs.abs { "Activé" } else { "Coupé" }.into())),
                     ("Compteurs".into(), Some(GAUGES[app.prefs.gauge as usize].into())),
@@ -368,7 +399,20 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         if selected != before {
             app.audio.play(Sound::Click, 0.25);
         }
-        let clicked = hit.filter(|h| h.1);
+        // Curseur attrapé : il suit la souris jusqu'au relâchement du bouton
+        let at = mouse.x / Ui::scale() - SLIDER.0;
+        let slider = |row: usize| row < VOLUMES.len() || (row == ASSIST && app.prefs.realistic);
+        if let Some((row, true, _)) = hit.filter(|h| page == Page::Settings && slider(h.0) && (-12.0..SLIDER.1 + 12.0).contains(&at)) {
+            grabbed = Some(row);
+        }
+        if !is_mouse_button_down(MouseButton::Left) {
+            grabbed = None;
+        }
+        if let Some(row) = grabbed {
+            selected = row;
+            app.slide(row, (at / SLIDER.1 * 10.0).round().clamp(0.0, 10.0) as u8);
+        }
+        let clicked = hit.filter(|h| h.1 && grabbed.is_none());
         if let Some((row, ..)) = clicked {
             selected = row;
         }
