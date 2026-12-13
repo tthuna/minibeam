@@ -5,7 +5,7 @@ use macroquad::prelude::{is_key_down, is_key_pressed, KeyCode};
 
 /// Nom de chaque action et touche par défaut.
 /// miniquad lit la position physique : W/A/Q sont les touches Z/Q/A d'un clavier AZERTY.
-pub const ACTIONS: [(&str, KeyCode); 9] = [
+pub const ACTIONS: [(&str, KeyCode); 10] = [
     ("Accélérer", KeyCode::W),
     ("Freiner / reculer", KeyCode::S),
     ("Gauche", KeyCode::A),
@@ -15,12 +15,14 @@ pub const ACTIONS: [(&str, KeyCode); 9] = [
     ("Rapport supérieur", KeyCode::E),
     ("Rapport inférieur", KeyCode::Q),
     ("Changer de vue", KeyCode::C),
+    ("Phares", KeyCode::F),
 ];
 /// Bits envoyés à l'hôte pour les premières actions ; les rapports sont gérés à part.
 const BITS: [u8; 6] = [THROTTLE, BRAKE, LEFT, RIGHT, HANDBRAKE, RESET];
 const UP: usize = 6;
 const DOWN: usize = 7;
 const VIEW: usize = 8;
+const LIGHTS: usize = 9;
 
 /// Les flèches conduisent aussi, tant qu'elles ne servent pas à autre chose.
 const ARROWS: [(KeyCode, u8); 4] =
@@ -121,12 +123,18 @@ impl Controls {
     /// Boîte manuelle puis code de chaque touche ; touches par défaut si l'une est inconnue ou en double.
     pub fn parse(mut numbers: impl Iterator<Item = Option<u16>>) -> Self {
         let mut c = Controls { manual: numbers.next().flatten() == Some(1), ..Default::default() };
-        // Une action ajoutée depuis l'enregistrement n'a pas de code : elle prend sa touche par défaut.
-        let mut read = |default: KeyCode| match numbers.next() {
-            None => Some(default),
-            Some(code) => KEYS.iter().find(|k| Some(k.0 as u16) == code).map(|k| k.0),
-        };
-        let keys = ACTIONS.map(|a| read(a.1));
+        // Une action ajoutée depuis l'enregistrement n'a pas de code : elle prend sa touche par défaut,
+        // ou la première libre si le joueur avait donné celle-ci à autre chose.
+        let mut keys = [None; ACTIONS.len()];
+        for i in 0..keys.len() {
+            keys[i] = match numbers.next() {
+                None => {
+                    let free = |k: &KeyCode| !keys.contains(&Some(*k)) && !ACTIONS[i + 1..].iter().any(|a| a.1 == *k);
+                    std::iter::once(ACTIONS[i].1).chain(KEYS.iter().map(|k| k.0)).find(free)
+                }
+                Some(code) => KEYS.iter().find(|k| Some(k.0 as u16) == code).map(|k| k.0),
+            };
+        }
         let valid = keys.iter().enumerate().all(|(i, k)| k.is_some() && !keys[..i].contains(k));
         if valid {
             c.keys = keys.map(|k| k.unwrap());
@@ -177,12 +185,16 @@ impl Controls {
         is_key_pressed(self.keys[VIEW])
     }
 
+    pub fn toggle_lights(&self) -> bool {
+        is_key_pressed(self.keys[LIGHTS])
+    }
+
     /// Rappel des touches, affiché en début de partie.
     pub fn help(&self) -> Vec<String> {
         let n = |i: usize| self.name(i);
         let mut lines = vec![format!(
-            "{} {} {} {} : conduire    {} : frein à main    {} : réparer    {} : changer de vue    Échap : menu",
-            n(0), n(2), n(1), n(3), n(4), n(5), n(VIEW)
+            "{} {} {} {} : conduire    {} : frein à main    {} : réparer    {} : changer de vue    {} : phares    Échap : menu",
+            n(0), n(2), n(1), n(3), n(4), n(5), n(VIEW), n(LIGHTS)
         )];
         if self.manual {
             lines.push(format!("Boîte manuelle    {} : rapport supérieur    {} : rapport inférieur", n(UP), n(DOWN)));
@@ -213,10 +225,15 @@ mod tests {
         assert_eq!(parse(&c.save()), c);
         assert_eq!(parse(""), Controls::default());
         assert_eq!(parse("1 87 87 87"), Controls { manual: true, ..Default::default() });
-        // Fichier d'avant l'ajout de « Changer de vue » : les touches choisies sont gardées.
+        // Fichier d'avant l'ajout de « Phares » : les touches choisies sont gardées.
         let old = c.save();
         let old = old.rsplit_once(' ').unwrap().0;
         assert_eq!(parse(old), c);
+        // La touche par défaut des phares servait déjà : ils en prennent une libre.
+        let busy = old.replace(&(KeyCode::C as u16).to_string(), &(KeyCode::F as u16).to_string());
+        let c = parse(&busy);
+        assert_eq!((c.name(VIEW), c.name(UP)), ("F", "Page haut"));
+        assert_ne!(c.name(LIGHTS), "F");
     }
 
     #[test]

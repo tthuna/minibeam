@@ -28,8 +28,8 @@ def paint(t, v, c):
 
     p.black(t, r, p.rect(-.80, .635, .80, .80))
     r.poly(p.rect(-.34, .645, .34, .79), p.SMOKE, t.LAMP)
+    p.cells(t, r, [(.37, .65, .80, .785, (120, 8, 10))], 0)
     for s in (1, -1):
-        p.cells(t, r, [(.37, .65, .80, .785, (120, 8, 10))], 0)
         for x in (.475, .685):
             r.disc(s * x, .717, .058, p.RED, t.LAMP)
             r.disc(s * x, .717, .036, (110, 8, 10), t.LAMP)

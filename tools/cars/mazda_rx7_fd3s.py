@@ -28,7 +28,7 @@ def paint(t, v, c):
     r.text(0, .70, "RX-7", .060, (120, 122, 128))
     t.plate(r, 0, .475)
     p.black(t, r, [(-.62, .2), (.62, .2), (.56, .33), (-.56, .33)])
-    p.popups(v, 1.56, 1.86, .42, .74)
+    p.popups(v, 1.53, 1.79, .42, .70)
     for s in (1, -1):  # ouïes de capot
         v["top"].line([(.98, s * .30), (1.04, s * .52)], .012, t.BLACK)
     for s in p.sides(v):

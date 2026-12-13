@@ -3,6 +3,7 @@
 use crate::audio::{Audio, Sound, VOLUMES};
 use crate::controls::{Controls, ACTIONS};
 use crate::hud::{Prefs, GAUGES, VIEWS};
+use crate::lamps;
 use crate::net;
 use crate::physics::{rest_nodes, Look, NODES, POINTS, SPECS};
 use crate::render::{CarView, Renderer, Scene, PAINTS, WHEELS};
@@ -25,6 +26,8 @@ pub struct App {
     pub prefs: Prefs,
     /// Circuit des parties hébergées, indice dans MAPS.
     pub map: u8,
+    /// Nuit pour les parties hébergées.
+    pub night: bool,
 }
 
 /// Garage et paramètres sont gardés d'une partie à l'autre.
@@ -56,8 +59,14 @@ pub fn save_prefs(prefs: &Prefs) {
     save("conduite.txt", prefs.save());
 }
 
-pub fn load_map() -> u8 {
-    load("circuit.txt").trim().parse().ok().filter(|m| (*m as usize) < MAPS.len()).unwrap_or(0)
+/// Circuit et nuit de la dernière partie hébergée.
+pub fn load_map() -> (u8, bool) {
+    parse_map(&load("circuit.txt"))
+}
+
+fn parse_map(text: &str) -> (u8, bool) {
+    let mut n = text.split_whitespace().map(|w| w.parse::<u8>().ok());
+    (n.next().flatten().filter(|m| (*m as usize) < MAPS.len()).unwrap_or(0), n.next().flatten() == Some(1))
 }
 
 fn parse_look(text: &str) -> Look {
@@ -148,7 +157,7 @@ pub fn connect(target: &str) -> Result<SocketAddr, String> {
 }
 
 /// Voiture neuve posée au centre du garage, tournée de `yaw`.
-fn showroom(look: Look, yaw: f32) -> CarView {
+fn showroom(look: Look, yaw: f32, lights: f32) -> CarView {
     let rot = Quat::from_rotation_y(yaw);
     let rest = rest_nodes();
     let wheel = |i: usize| {
@@ -156,7 +165,7 @@ fn showroom(look: Look, yaw: f32) -> CarView {
         vec3(side, -0.022, if i < 2 { -1.3 } else { 1.3 })
     };
     let points: [Vec3; POINTS] = std::array::from_fn(|i| rot * if i < NODES { rest[i] } else { wheel(i - NODES) });
-    CarView { points, steer: 0.35, spin: [0.0; 4], look, brake: false }
+    CarView { points, steer: 0.35, spin: [0.0; 4], look, brake: false, lights }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -215,6 +224,12 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
     let (mut page, mut selected, mut ip) = (Page::Main, 0usize, String::new());
     // Action dont on attend la nouvelle touche
     let mut waiting: Option<usize> = None;
+    // Phares de la voiture exposée : commande et avancement
+    #[cfg(debug_assertions)]
+    let mut lit = crate::dev::lights();
+    #[cfg(not(debug_assertions))]
+    let mut lit = false;
+    let mut lights = 0.0f32;
     let (mut yaw, mut idle, mut last_mouse) = (0.6f32, 10.0f32, vec2(0.0, 0.0));
     loop {
         // Caméra : tourne seule, ou suit la souris quand on fait glisser
@@ -230,11 +245,21 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         if idle > 3.0 {
             yaw += get_frame_time() * 0.22;
         }
+        #[cfg(debug_assertions)]
+        if let Some(fixed) = crate::dev::turntable() {
+            yaw = fixed;
+        }
         let eye = vec3(yaw.sin() * 5.4, 0.95, yaw.cos() * 5.4);
         // La cible est décalée pour que la voiture occupe la droite de l'écran, hors du panneau.
         let shift = vec3(yaw.cos(), 0.0, -yaw.sin()) * -1.25;
-        let car = [showroom(app.look, 0.0)];
-        let scene = Scene { garage: true, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, cars: &car, sprites: &[] };
+        let step = get_frame_time() / lamps::duration(app.look.model);
+        lights = if lit { (lights + step).min(1.0) } else { (lights - step).max(0.0) };
+        #[cfg(debug_assertions)]
+        if let Some(fixed) = crate::dev::raise() {
+            lights = fixed;
+        }
+        let car = [showroom(app.look, 0.0, lights)];
+        let scene = Scene { garage: true, night: false, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, cars: &car, sprites: &[] };
         app.renderer.draw(&scene);
 
         let (ui, k) = (&app.ui, Ui::scale());
@@ -246,12 +271,13 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         let spec = &SPECS[app.look.model as usize];
         let plain = |s: &str| (s.to_string(), None);
         let labels = match page {
-            Page::Main => vec![plain("Jouer (héberge une partie)"), ("Circuit".into(), Some(MAPS[app.map as usize].0.into())), plain("Rejoindre un ami"), plain("Garage"), plain("Options"), plain("Quitter")],
+            Page::Main => vec![plain("Jouer (héberge une partie)"), ("Circuit".into(), Some(MAPS[app.map as usize].0.into())), ("Moment".into(), Some(if app.night { "Nuit" } else { "Jour" }.into())), plain("Rejoindre un ami"), plain("Garage"), plain("Options"), plain("Quitter")],
             Page::Join => vec![plain("Se connecter"), plain("Retour")],
             Page::Garage => vec![
                 ("Voiture".into(), Some(spec.name.into())),
                 ("Couleur".into(), Some(PAINTS[app.look.paint as usize].0.into())),
                 ("Jantes".into(), Some(WHEELS[app.look.wheels as usize].into())),
+                ("Phares".into(), Some(if lit { "Allumés" } else { "Éteints" }.into())),
                 plain("Retour"),
             ],
             Page::Settings => {
@@ -290,12 +316,12 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                     1.0 => "Traction",
                     _ => "Intégrale",
                 };
-                ui.text(&ui.medium, spec.about, (50.0, 452.0), 21.0, 0.0, YELLOW);
-                stat(ui, 488.0, "Puissance", &format!("{:.0} ch", spec.power / 735.5), spec.power / 352_000.0);
-                stat(ui, 526.0, "Adhérence", &format!("{:.0} %", spec.grip * 100.0), spec.grip / 1.12);
+                ui.text(&ui.medium, spec.about, (50.0, 498.0), 21.0, 0.0, YELLOW);
+                stat(ui, 530.0, "Puissance", &format!("{:.0} ch", spec.power / 735.5), spec.power / 352_000.0);
+                stat(ui, 563.0, "Adhérence", &format!("{:.0} %", spec.grip * 100.0), spec.grip / 1.12);
                 let breath = if spec.boost > 0.0 { format!("{:.1} bar", spec.boost).replace('.', ",") } else { "Atmosphérique".into() };
-                stat(ui, 602.0, "Turbo", &breath, spec.boost / 1.5);
-                stat(ui, 564.0, "Transmission", drive, if spec.front > 0.0 && spec.front < 1.0 { 1.0 } else { 0.5 });
+                stat(ui, 629.0, "Turbo", &breath, spec.boost / 1.5);
+                stat(ui, 596.0, "Transmission", drive, if spec.front > 0.0 && spec.front < 1.0 { 1.0 } else { 0.5 });
             }
             Page::Keys => {
                 let hint = if waiting.is_some() { "Échap : annuler" } else { "Entrée ou clic pour changer une touche" };
@@ -304,9 +330,9 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             Page::Main | Page::Settings => {}
         }
         if matches!(page, Page::Main | Page::Join) {
-            ui.text(&ui.medium, &format!("{}  ·  {}", spec.name, PAINTS[app.look.paint as usize].0), (50.0, 575.0), 21.0, 0.0, DIM);
+            ui.text(&ui.medium, &format!("{}  ·  {}", spec.name, PAINTS[app.look.paint as usize].0), (50.0, 620.0), 21.0, 0.0, DIM);
         }
-        ui.text(&ui.medium, &error, (50.0, 625.0), 20.0, 0.0, Color::new(1.0, 0.45, 0.4, 1.0));
+        ui.text(&ui.medium, &error, (50.0, 648.0), 20.0, 0.0, Color::new(1.0, 0.45, 0.4, 1.0));
         ui.text(&ui.medium, concat!("Flèches + Entrée, ou souris  ·  version ", env!("CARGO_PKG_VERSION")), (50.0, 672.0), 17.0, 0.0, DIM);
         ui.text(&ui.medium, "Tracé © contributeurs OpenStreetMap  ·  relief IGN, GSI et EU-DEM  ·  textures Poly Haven", (50.0, 694.0), 14.0, 0.0, DIM);
 
@@ -348,10 +374,19 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             if step != 0 {
                 app.set(selected, step);
             }
-        } else if page == Page::Main && selected == 1 {
+        } else if page == Page::Main && (selected == 1 || selected == 2) {
             if step != 0 {
-                app.map = (app.map as i32 + step).rem_euclid(MAPS.len() as i32) as u8;
-                save("circuit.txt", app.map.to_string());
+                if selected == 1 {
+                    app.map = (app.map as i32 + step).rem_euclid(MAPS.len() as i32) as u8;
+                } else {
+                    app.night = !app.night;
+                }
+                save("circuit.txt", format!("{} {}", app.map, app.night as u8));
+                app.audio.play(Sound::Click, 0.6);
+            }
+        } else if page == Page::Garage && selected == 3 {
+            if step != 0 {
+                lit = !lit;
                 app.audio.play(Sound::Click, 0.6);
             }
         } else if page == Page::Garage && selected < 3 {
@@ -371,11 +406,12 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             let target = match (page, selected) {
                 (Page::Main, 0) => Some("host"),
                 (Page::Join, 0) => Some(ip.as_str()),
-                (Page::Main, 5) => return None,
+                (Page::Main, 6) => return None,
                 _ => None,
             };
             if target == Some("host") {
                 net::HOST_MAP.store(app.map, Ordering::Relaxed);
+                net::HOST_NIGHT.store(app.night, Ordering::Relaxed);
             }
             match target.map(connect) {
                 Some(Ok(addr)) => return Some(addr),
@@ -383,8 +419,8 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 None => {
                     error.clear();
                     (page, selected) = match (page, selected) {
-                        (Page::Main, 2) => (Page::Join, 0),
-                        (Page::Main, 3) => (Page::Garage, 0),
+                        (Page::Main, 3) => (Page::Join, 0),
+                        (Page::Main, 4) => (Page::Garage, 0),
                         (Page::Main, _) => (Page::Settings, 0),
                         (Page::Settings, KEYS) => (Page::Keys, 0),
                         (Page::Keys, row) if row < ACTIONS.len() => {
@@ -442,6 +478,13 @@ mod tests {
         assert_eq!(parse_look("2 3 1"), Look { model: 2, paint: 3, wheels: 1 });
         assert_eq!(parse_look("99 x"), Look::default());
         assert_eq!(parse_look(""), Look::default());
+    }
+
+    #[test]
+    fn circuit_file_holds_the_night() {
+        assert_eq!(parse_map("4 1"), (4, true));
+        assert_eq!(parse_map("2"), (2, false)); // avant l'ajout de la nuit
+        assert_eq!(parse_map("99 x"), (0, false));
     }
 
     #[test]

@@ -188,6 +188,7 @@ pub struct Car {
     /// 0 : boîte automatique ; 1 à 6 : rapport choisi par le joueur.
     pub gear: u8,
     pub look: Look,
+    pub lights: bool,
     /// Pression du turbo, de 0 à 1.
     pub boost: f32,
     /// Pression de freinage : au-delà de 1, les roues se bloquent sans ABS.
@@ -270,6 +271,7 @@ impl Car {
             keys: 0,
             gear: 0,
             look,
+            lights: false,
             boost: 0.0,
             brake: 0.0,
             limits: 0,

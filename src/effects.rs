@@ -7,7 +7,8 @@ use macroquad::prelude::*;
 use std::collections::VecDeque;
 
 const MAX_PUFFS: usize = 700;
-const MAX_MARKS: usize = MAX_SPRITES - MAX_PUFFS;
+/// 64 places restent pour les halos des phares.
+const MAX_MARKS: usize = MAX_SPRITES - MAX_PUFFS - 64;
 
 struct Puff {
     pos: Vec3,

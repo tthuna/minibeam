@@ -59,6 +59,7 @@ pub struct Reading {
     pub throttle: bool,
     /// Intervention en cours de l'ABS et du TCS.
     pub active: (bool, bool),
+    pub lights: bool,
 }
 
 impl Reading {
@@ -215,6 +216,10 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
         draw_rectangle(x * k, y * k, 48.0 * k, 24.0 * k, fill);
         ui.text(&ui.bold, name, (x + 24.0, y + 18.0), 18.0, 0.5, ink);
     }
+    let (x, y) = (left - 50.0, h - 96.0);
+    let (fill, ink) = if me.lights { (Color::new(0.10, 0.55, 0.25, 0.9), WHITE) } else { (PANEL, DIM) };
+    draw_rectangle(x * k, y * k, 48.0 * k, 24.0 * k, fill);
+    ui.text(&ui.bold, "FEUX", (x + 24.0, y + 18.0), 17.0, 0.5, ink);
 }
 
 /// Plan du circuit en bas à gauche, nord en haut ; `me` : indice du joueur dans `cars`.
@@ -279,7 +284,7 @@ mod tests {
     #[test]
     fn boost_reads_vacuum_then_full_pressure() {
         let model = SPECS.iter().position(|s| s.name.contains("F40")).unwrap() as u8;
-        let mut r = Reading { speed: 0.0, rpm: 900.0, gear: 0, model, boost: 0.0, throttle: false, active: (false, false) };
+        let mut r = Reading { speed: 0.0, rpm: 900.0, gear: 0, model, boost: 0.0, throttle: false, active: (false, false), lights: false };
         assert!(r.bar() < 0.0);
         (r.boost, r.throttle) = (1.0, true);
         assert_eq!(r.bar(), SPECS[model as usize].boost);

@@ -1,4 +1,4 @@
-"""Toyota Sprinter Trueno AE86 GT-APEX, livrée panda, phares escamotables ouverts."""
+"""Toyota Sprinter Trueno AE86 GT-APEX, livrée panda ; src/lamps.rs découpe et anime les phares escamotables."""
 
 INK, TRIM, LENS = (16, 16, 18), (48, 48, 52), (205, 208, 212)
 LINE = .575  # hauteur de séparation des deux teintes, au ras des pare-chocs
@@ -8,16 +8,7 @@ BOXES = .50, 1.83  # phares : x, z
 def details(b, c):
     roof, belt, top, width = (b.curve(c[k]) for k in ("roof", "belt", "top", "width"))
     black = dict(mat=b.PLASTIC, color=b.DARK)
-    px, pz = BOXES
-    y = float(top(pz))
     for s in (1, -1):
-        # bloc de phare : couvercle en coin, charnière à l'arrière, capot enfoncé d'autant
-        rake = lambda x, y, z: (x, -1 + (y + 1) * (.62 + .38 * z), z)
-        b.rbox("phare_bloc", (s * px, y + .050, pz), (.30, .175, .27), b.PAINT, (1, 1, 1), .010, rake)
-        b.rbox("phare_cadre", (s * px, y + .062, pz + .135), (.275, .125, .014), bevel=.004, **black)
-        b.rbox("phare_cuve", (s * px, y + .066, pz + .142), (.235, .096, .012), b.CHROME, (.8, .82, .85), .004)
-        b.rbox("phare_verre", (s * px, y + .066, pz + .147), (.205, .074, .012), b.GLOW, (1, .97, .86), .004)
-
         yb, zb = float(belt(.50)) + .075, .50
         b.rbox("retro", (s * .855, yb, zb), (.165, .105, .085), bevel=.018, taper=lambda x, y, z: (x, y * (1 - .15 * max(z, 0)), z), **black)
         b.rbox("retro_glace", (s * .855, yb, zb - .043), (.14, .080, .006), b.CHROME, (.7, .75, .8), 0)
@@ -105,7 +96,7 @@ def paint(t, v, c):
     # --- dessus : fentes des phares, dessus de pare-chocs noirs suivant le bombé
     px, pz = BOXES
     for a in (1, -1):
-        top.line(rect(pz - .145, a * px - .165, pz + .16, a * px + .165), .006, (34, 34, 38), close=True)
+        top.line(rect(pz - .145, a * px - .165, pz + .135, a * px + .165), .006, (34, 34, 38), close=True)
     # bas de pare-chocs en pente : leur normale les envoie sur cette vue, au ras de l'arrondi d'aile
     for e in (1, -1):
         for a in (1, -1):

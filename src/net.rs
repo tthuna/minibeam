@@ -6,19 +6,22 @@ use crate::track::{self, MAPS};
 use macroquad::math::{vec3, Vec3};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MB6";
+const MAGIC: &[u8; 3] = b"MB7";
+/// Bit ajouté au rapport quand les phares sont allumés, et au circuit quand il fait nuit.
+const LIT: u8 = 128;
 /// Magie, joueur, voiture, tick, braquage, touches, rapport, circuit, apparence, roues à la limite, turbo
 const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 3 + 1 + 1;
 const SNAPSHOT_LEN: usize = HEADER + 12 + POINTS * 6;
 
 /// Circuit de la partie hébergée ici ; le changer remet tout le monde au départ.
 pub static HOST_MAP: AtomicU8 = AtomicU8::new(0);
+pub static HOST_NIGHT: AtomicBool = AtomicBool::new(false);
 
 pub struct Snapshot {
     /// Voiture du joueur qui reçoit ce paquet.
@@ -29,7 +32,9 @@ pub struct Snapshot {
     pub keys: u8,
     /// 0 : boîte automatique ; sinon rapport choisi.
     pub gear: u8,
+    pub lights: bool,
     pub map: u8,
+    pub night: bool,
     pub look: Look,
     /// Voir Car::limits.
     pub limits: u8,
@@ -45,7 +50,7 @@ fn encode(you: usize, id: usize, tick: u32, map: u8, car: &Car) -> Vec<u8> {
     out.extend([you as u8, id as u8]);
     out.extend(tick.to_le_bytes());
     out.extend(car.steer.to_le_bytes());
-    out.extend([car.keys, car.gear, map, car.look.model, car.look.paint, car.look.wheels, car.limits, (car.boost * 255.0) as u8]);
+    out.extend([car.keys, car.gear | car.lights as u8 * LIT, map, car.look.model, car.look.paint, car.look.wheels, car.limits, (car.boost * 255.0) as u8]);
     for v in points[0].to_array() {
         out.extend(v.to_le_bytes());
     }
@@ -82,8 +87,10 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
         tick: u32::from_le_bytes(word(5)),
         steer: float(9),
         keys: b[13],
-        gear: b[14].min(GEARS),
-        map: Some(b[15]).filter(|m| (*m as usize) < MAPS.len())?,
+        gear: (b[14] & !LIT).min(GEARS),
+        lights: b[14] & LIT != 0,
+        night: b[15] & LIT != 0,
+        map: Some(b[15] & !LIT).filter(|m| (*m as usize) < MAPS.len())?,
         look: look(&b[16..19])?,
         limits: b[19],
         boost: b[20] as f32 / 255.0,
@@ -94,9 +101,9 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
     })
 }
 
-pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, gear: u8, look: Look) {
+pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, gear: u8, lights: bool, look: Look) {
     // Une perte est sans effet : l'état complet repart à l'image suivante.
-    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear, look.model, look.paint, look.wheels], host);
+    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear | lights as u8 * LIT, look.model, look.paint, look.wheels], host);
 }
 
 /// Vide la file de réception d'un socket non bloquant.
@@ -154,7 +161,8 @@ fn serve(socket: UdpSocket) {
             }
             if let Some(car) = &mut sim.cars[slot] {
                 car.keys = keys;
-                car.gear = gear.min(GEARS);
+                car.gear = (gear & !LIT).min(GEARS);
+                car.lights = gear & LIT != 0;
             }
         });
         for (slot, client) in clients.iter_mut().enumerate() {
@@ -166,11 +174,12 @@ fn serve(socket: UdpSocket) {
 
         sim.tick();
         tick += 1;
+        let place = map | HOST_NIGHT.load(Ordering::Relaxed) as u8 * LIT;
         for (you, client) in clients.iter().enumerate() {
             let Some((addr, _)) = client else { continue };
             for (id, car) in sim.cars.iter().enumerate() {
                 if let Some(car) = car {
-                    let _ = socket.send_to(&encode(you, id, tick, map, car), addr);
+                    let _ = socket.send_to(&encode(you, id, tick, place, car), addr);
                 }
             }
         }
@@ -203,8 +212,8 @@ mod tests {
         sockets[0].send_to(b"n'importe quoi", host).unwrap();
         let mut last: [[Option<Snapshot>; 2]; 2] = Default::default();
         for _ in 0..180 {
-            send_keys(&sockets[0], host, THROTTLE, 2, Look { model: 2, paint: 3, wheels: 1 });
-            send_keys(&sockets[1], host, 0, 0, Look::default());
+            send_keys(&sockets[0], host, THROTTLE, 2, true, Look { model: 2, paint: 3, wheels: 1 });
+            send_keys(&sockets[1], host, 0, 0, false, Look::default());
             for (s, seen) in sockets.iter().zip(&mut last) {
                 receive(s, |d, _| {
                     let snap = decode(d).expect("paquet valide");
@@ -223,19 +232,21 @@ mod tests {
         assert_eq!(get(1, driver).look, Look { model: 2, paint: 3, wheels: 1 });
         assert_eq!((get(1, driver).keys, get(1, driver).gear), (THROTTLE, 2));
         assert_eq!(get(0, 1 - driver).gear, 0);
+        assert_eq!((get(1, driver).lights, get(0, 1 - driver).lights, get(1, driver).night), (true, false, false));
         assert!(decode(b"MB2").is_none());
 
         // L'hôte change de circuit : chacun repart de la grille du col.
         assert_eq!(get(1, driver).map, 0);
         HOST_MAP.store(1, Ordering::Relaxed);
+        HOST_NIGHT.store(true, Ordering::Relaxed);
         let mut latest = None;
         for _ in 0..90 {
-            send_keys(&sockets[1], host, 0, 0, Look::default());
+            send_keys(&sockets[1], host, 0, 0, false, Look::default());
             receive(&sockets[1], |d, _| latest = decode(d).filter(|s| s.car == s.you).or(latest.take()));
             std::thread::sleep(Duration::from_millis(16));
         }
         let s = latest.unwrap();
-        assert_eq!(s.map, 1);
+        assert_eq!((s.map, s.night), (1, true));
         assert!(crate::physics::center(&s.points).distance(TOUGE.grid[s.you].0) < 1.5);
     }
 }

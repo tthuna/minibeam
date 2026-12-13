@@ -7,6 +7,7 @@ mod controls;
 mod dev;
 mod effects;
 mod hud;
+mod lamps;
 mod menu;
 mod net;
 mod physics;
@@ -53,6 +54,8 @@ struct Replay {
     keys: u8,
     limits: u8,
     boost: f32,
+    /// Avancement de l'allumage des phares, de 0 à 1.
+    lights: f32,
     /// Violence du dernier choc, en m/s perdus d'un tick à l'autre ; remis à zéro une fois joué.
     impact: f32,
     wheels: [Vec3; 4],
@@ -99,6 +102,8 @@ impl Replay {
             self.wheels = std::array::from_fn(|w| velocity(a, b, |s| s.points[NODES + w]));
         }
         (self.keys, self.limits, self.boost) = (b.keys, b.limits, b.boost);
+        let step = dt / lamps::duration(b.look.model);
+        self.lights = if b.lights { (self.lights + step).min(1.0) } else { (self.lights - step).max(0.0) };
         for w in 0..4 {
             let rolling = match self.wheelslip(w) {
                 Slip::None => self.speed,
@@ -121,6 +126,7 @@ impl Replay {
             spin: self.spin,
             look: b.look,
             brake: b.keys & (BRAKE | HANDBRAKE) != 0,
+            lights: self.lights,
         })
     }
 
@@ -218,6 +224,8 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     let mut view_tick = 0.0f64;
     let mut eye = Vec3::splat(f32::MAX);
     let mut gear = app.controls.manual as u8;
+    // La nuit, les phares s'allument d'eux-mêmes au départ.
+    let (mut lights, mut night) = (false, None);
     let mut changed = f64::MIN; // dernier changement de vue
 
     while !is_key_pressed(KeyCode::Escape) {
@@ -232,7 +240,11 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             // Une voiture réparée repart arrêtée, donc en première.
             gear = if keys & RESET != 0 { 1 } else { shift(gear, app.controls.shift(), replays[me].speed) };
         }
-        net::send_keys(&socket, host, keys, gear, app.look);
+        if app.controls.toggle_lights() {
+            lights = !lights;
+            app.audio.play(Sound::Click, 0.6);
+        }
+        net::send_keys(&socket, host, keys, gear, lights, app.look);
         net::receive(&socket, |data, from| {
             let Some(s) = net::decode(data).filter(|_| from == host) else { return };
             // L'hôte a redémarré : ses ticks repartent de zéro.
@@ -247,6 +259,13 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
                 effects = Effects::default();
             }
             me = s.you;
+            if night != Some(s.night) {
+                (night, lights) = (Some(s.night), s.night);
+                #[cfg(debug_assertions)]
+                {
+                    lights |= dev::lights();
+                }
+            }
             latest = latest.max(s.tick);
             last_packet = get_time();
             replays[s.car].push(s);
@@ -311,7 +330,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
                     (eye.with_y(eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.2)), target, fov + wide * 0.5)
                 }
             };
-            app.renderer.draw(&Scene { garage: false, eye, target, fov, cars: &cars, sprites: &sprites });
+            app.renderer.draw(&Scene { garage: false, night: night == Some(true), eye, target, fov, cars: &cars, sprites: &sprites });
             let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
             app.audio.update(&sounds, &Listener { me, ear: eye, right, speed, gravel: gravel.min(1.0) }, dt);
         } else {
@@ -328,6 +347,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             boost: mine_now.boost,
             throttle: mine_now.throttle,
             active: (mine_now.limits & 15 != 0, mine_now.limits >> 4 != 0),
+            lights,
         };
         hud::dashboard(ui, &app.prefs, &reading);
         hud::minimap(track::current(), &cars, mine);
@@ -377,8 +397,10 @@ async fn main() {
         ui.text(&ui.bold, "Chargement des circuits...", (50.0, 120.0), 46.0, 0.0, WHITE);
         next_frame().await;
     }
-    let mut app = App { renderer: Renderer::new(), audio: Audio::new(), ui, look: menu::load_look(), fullscreen: false, controls: Controls::default(), prefs: menu::load_prefs(), map: menu::load_map() };
+    let (map, night) = menu::load_map();
+    let mut app = App { renderer: Renderer::new(), audio: Audio::new(), ui, look: menu::load_look(), fullscreen: false, controls: Controls::default(), prefs: menu::load_prefs(), map, night };
     net::HOST_MAP.store(app.map, std::sync::atomic::Ordering::Relaxed);
+    net::HOST_NIGHT.store(app.night, std::sync::atomic::Ordering::Relaxed);
     app.load_settings();
     let mut error = String::new();
     // Argument facultatif : "host" ou une adresse IP, pour sauter le menu une fois.

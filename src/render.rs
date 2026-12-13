@@ -1,6 +1,7 @@
 //! Rendu 3D en miniquad direct : ombres portées, reflets, terrain du circuit et voitures déformables.
 
-use crate::physics::{center, forward, rest_nodes, wheel_frame, Look, NODES, POINTS, SPECS};
+use crate::lamps::{self, Fitted};
+use crate::physics::{center, node, forward, rest_nodes, wheel_frame, Look, NODES, POINTS, SPECS};
 use crate::shaders;
 use crate::track::{self, Track, BLOCK, COLUMNS, MAPS, TILE};
 use macroquad::miniquad::*;
@@ -91,7 +92,7 @@ const CARS: [(&[u8], &[u8]); SPECS.len()] = [
 const RIMS: [&[u8]; 3] =
     [asset!("models/jante_or.mesh"), asset!("models/jante_argent.mesh"), asset!("models/jante_blanc.mesh")];
 /// Groupe de texture réservé à la carrosserie (CARTEX dans build_cars.py).
-const CAR_TEXTURE: u32 = 100;
+pub const CAR_TEXTURE: u32 = 100;
 
 pub struct CarView {
     pub points: [Vec3; POINTS],
@@ -99,10 +100,13 @@ pub struct CarView {
     pub spin: [f32; 4],
     pub look: Look,
     pub brake: bool,
+    /// Avancement de l'allumage des phares, de 0 à 1.
+    pub lights: f32,
 }
 
 pub struct Scene<'a> {
     pub garage: bool,
+    pub night: bool,
     pub eye: Vec3,
     pub target: Vec3,
     pub fov: f32,
@@ -118,6 +122,8 @@ struct Frame {
     light: Mat4,
     eye: Vec4,
     sun: Vec4,
+    night: Vec4,
+    lamps: [Vec4; 16],
 }
 
 #[repr(C)]
@@ -125,6 +131,8 @@ struct ObjectUniforms {
     frame: Frame,
     opts: Vec4,
     paint: Vec4,
+    hinge: Vec4,
+    hole: Vec4,
     rest: [Vec4; NODES],
     delta: [Vec4; NODES],
 }
@@ -154,6 +162,14 @@ struct Place {
     maps: [TextureId; 3],
 }
 
+struct CarModel {
+    mesh: Mesh,
+    body: TextureId,
+    lamps: Fitted,
+    /// Phares escamotables.
+    blocks: Option<Mesh>,
+}
+
 pub struct Renderer {
     object: Pipeline,
     object_shadow: Pipeline,
@@ -173,7 +189,7 @@ pub struct Renderer {
     screen: Mesh,
     sprites: Mesh,
     /// Voitures chargées à leur première apparition : toutes ensemble, elles rempliraient la mémoire vidéo.
-    cars: RefCell<Vec<Option<(Mesh, TextureId)>>>,
+    cars: RefCell<Vec<Option<CarModel>>>,
     rims: Vec<Mesh>,
 }
 
@@ -191,6 +207,8 @@ fn pipeline(
         UniformDesc::new("light", UniformType::Mat4),
         UniformDesc::new("eye", UniformType::Float4),
         UniformDesc::new("sun", UniformType::Float4),
+        UniformDesc::new("night", UniformType::Float4),
+        UniformDesc::new("lamps", UniformType::Float4).array(16),
     ];
     uniforms.extend_from_slice(extra);
     let meta = ShaderMeta {
@@ -260,8 +278,19 @@ fn upload(ctx: &mut dyn RenderingBackend, v: &[Vertex], i: &[u32], groups: Vec<(
     }
 }
 
-/// Lit le format écrit par tools/meshfile.py.
 fn load_mesh(ctx: &mut dyn RenderingBackend, b: &[u8]) -> Mesh {
+    let (v, i, groups) = read_mesh(b);
+    upload(ctx, &v, &i, groups)
+}
+
+type Groups = Vec<(u32, i32, i32)>;
+
+pub fn car_mesh(model: usize) -> (Vec<Vertex>, Vec<u32>, Groups) {
+    read_mesh(CARS[model].0)
+}
+
+/// Lit le format écrit par tools/meshfile.py.
+fn read_mesh(b: &[u8]) -> (Vec<Vertex>, Vec<u32>, Groups) {
     let word = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
     let float = |i: usize| f32::from_bits(word(i));
     let (count, vertices, indices) = (word(0) as usize, word(1) as usize, word(2) as usize);
@@ -279,7 +308,7 @@ fn load_mesh(ctx: &mut dyn RenderingBackend, b: &[u8]) -> Mesh {
         })
         .collect();
     let i: Vec<u32> = (0..indices).map(|k| word(start + vertices * 7 + k)).collect();
-    upload(ctx, &v, &i, groups)
+    (v, i, groups)
 }
 
 /// Décor calculé : des quadrilatères rangés par texture.
@@ -413,7 +442,7 @@ impl Renderer {
         };
         let float4 = |name: &str| UniformDesc::new(name, UniformType::Float4);
         let object_uniforms =
-            [float4("opts"), float4("paint"), float4("rest").array(NODES), float4("delta").array(NODES)];
+            [float4("opts"), float4("paint"), float4("hinge"), float4("hole"), float4("rest").array(NODES), float4("delta").array(NODES)];
         let object_images = ["tex", "shadowmap", "envmap"];
         let object_source = (shaders::OBJECT_VS, shaders::OBJECT_FS);
         let object = pipeline(ctx, object_source, true, &object_images, &object_uniforms, solid());
@@ -489,16 +518,24 @@ impl Renderer {
         let mut cars = self.cars.borrow_mut();
         for model in wanted.iter().map(|c| c.look.model as usize % CARS.len()) {
             if cars[model].is_none() {
-                cars[model] = Some((load_mesh(ctx, CARS[model].0), texture(ctx, CARS[model].1)));
+                let (v, i, groups) = car_mesh(model);
+                let lamps = lamps::fit(model, &v, &i, &groups);
+                let blocks = lamps.blocks.as_ref().map(|b| {
+                    let (lid, all) = (b.lid as i32, b.indices.len() as i32);
+                    upload(ctx, &b.vertices, &b.indices, vec![(CAR_TEXTURE, 0, lid), (0, lid, all - lid)])
+                });
+                cars[model] = Some(CarModel { mesh: upload(ctx, &v, &i, groups), body: texture(ctx, CARS[model].1), lamps, blocks });
             }
         }
         for model in 0..CARS.len() {
             let used = wanted.iter().any(|c| c.look.model as usize % CARS.len() == model);
             if !used && cars.iter().flatten().count() > MAX_LOADED {
-                if let Some((mesh, body)) = cars[model].take() {
-                    ctx.delete_buffer(mesh.vertices);
-                    ctx.delete_buffer(mesh.indices);
-                    ctx.delete_texture(body);
+                if let Some(car) = cars[model].take() {
+                    for mesh in [Some(car.mesh), car.blocks].into_iter().flatten() {
+                        ctx.delete_buffer(mesh.vertices);
+                        ctx.delete_buffer(mesh.indices);
+                    }
+                    ctx.delete_texture(car.body);
                 }
             }
         }
@@ -506,6 +543,59 @@ impl Renderer {
 
     fn place(&self) -> Ref<'_, Place> {
         Ref::map(self.places.borrow(), |p| p[track::current_map() as usize].as_ref().expect("circuit chargé par draw"))
+    }
+
+    /// Faisceaux pour les shaders (deux vecteurs par voiture) et halos des lampes tournées vers l'œil.
+    fn lamps(&self, scene: &Scene) -> (usize, [Vec4; 16], Vec<Vertex>) {
+        let (mut count, mut out, mut flares) = (0, [Vec4::ZERO; 16], Vec::new());
+        let rest = rest_nodes();
+        let models = self.cars.borrow();
+        for car in scene.cars.iter().take(8) {
+            let Some(model) = &models[car.look.model as usize % CARS.len()] else { continue };
+            let (_, bright) = lamps::stage(car.look.model, car.lights);
+            let tail = if car.brake { 1.0 } else { bright * 0.35 };
+            if tail <= 0.0 || (bright <= 0.0 && !scene.night) {
+                continue;
+            }
+            let frame = car_frame(&car.points, &rest);
+            // Les lampes suivent le pare-chocs enfoncé
+            let place = |local: Vec3| {
+                let corner = [0, 1].map(|y| node(if local.x < 0.0 { 0 } else { 2 }, y, if local.z < 0.0 { 0 } else { 5 }));
+                let pushed: Vec3 = corner.iter().map(|&n| car.points[n] - frame.transform_point3(rest[n])).sum();
+                frame.transform_point3(local) + pushed * 0.5
+            };
+            let l = model.lamps.lamp;
+            let (left, right) = (place(l), place(vec3(-l.x, l.y, l.z)));
+            let dir = frame.transform_vector3(vec3(0.0, -0.025, 1.0)).normalize();
+            out[count * 2] = ((left + right) * 0.5).extend(left.distance(right) * 0.5);
+            // Jamais nulle : les feux stop ont besoin de la direction, même phares éteints
+            out[count * 2 + 1] = (dir * bright.max(0.01)).extend(if scene.night { tail } else { 0.0 });
+            count += 1;
+
+            let mut flare = |at: Vec3, dir: Vec3, [r, g, b]: [u8; 3], power: f32, size: f32| {
+                let to = scene.eye - at;
+                let (far, view) = (to.length(), to.normalize_or_zero());
+                let alpha = power * dir.dot(view).max(0.0).powf(1.5) * if scene.night { 1.0 } else { 0.45 };
+                if alpha < 0.02 {
+                    return;
+                }
+                let x = view.cross(Vec3::Y).normalize_or_zero() * size * (1.0 + far * 0.02);
+                let (y, at) = (x.cross(view), at + view * 0.12);
+                let color = [r, g, b, (alpha.min(1.0) * 255.0) as u8];
+                let v = |pos, u, w| Vertex { pos, uv: Vec2::new(u, w), normal: [2, 0, 0, 0], color };
+                flares.extend([v(at - x - y, 0.0, 0.0), v(at + x - y, 1.0, 0.0), v(at + x + y, 1.0, 1.0), v(at - x + y, 0.0, 1.0)]);
+            };
+            for p in [left, right] {
+                flare(p, dir, [255, 244, 214], bright, 0.42);
+            }
+            if scene.night {
+                let t = lamps::tail(car.look.model);
+                for s in [-1.0, 1.0] {
+                    flare(place(vec3(t.x * s, t.y, t.z)), -dir, [255, 28, 16], tail * 0.8, 0.26);
+                }
+            }
+        }
+        (count, out, flares)
     }
 
     pub fn draw(&self, scene: &Scene) {
@@ -532,12 +622,16 @@ impl Renderer {
         let (near, far) = (-f.z - 150.0, -f.z + 150.0);
         let light = Mat4::orthographic_rh_gl(f.x - reach, f.x + reach, f.y - reach, f.y + reach, near, far) * view;
 
+        let (count, lamps, flares) = self.lamps(scene);
+        let sprites = [scene.sprites, &flares].concat();
         let frame = |base: Mat4, model: Mat4| Frame {
             mvp: base * model,
             model,
             light,
             eye: scene.eye.extend(0.0),
             sun: sun.extend(scene.garage as u8 as f32),
+            night: vec4((scene.night && !scene.garage) as u8 as f32, count as f32, 0.0, 0.0),
+            lamps,
         };
         let envmap = if scene.garage { self.garage_env } else { self.sky };
 
@@ -547,8 +641,8 @@ impl Renderer {
         self.draw_objects(ctx, scene, &frame, light, true, self.white, envmap);
         ctx.end_render_pass();
 
-        if !scene.sprites.is_empty() {
-            ctx.buffer_update(self.sprites.vertices, BufferSource::slice(scene.sprites));
+        if !sprites.is_empty() {
+            ctx.buffer_update(self.sprites.vertices, BufferSource::slice(&sprites));
         }
         ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
         if !scene.garage {
@@ -583,7 +677,7 @@ impl Renderer {
             };
             draw_mesh(ctx, &place.terrain, &uniforms, |_| images.clone());
         }
-        if !scene.sprites.is_empty() {
+        if !sprites.is_empty() {
             ctx.apply_pipeline(&self.sprite_pipeline);
             ctx.apply_bindings(&Bindings {
                 vertex_buffers: vec![self.sprites.vertices],
@@ -593,7 +687,7 @@ impl Renderer {
             ctx.apply_uniforms(UniformsSource::table(&frame(camera, Mat4::IDENTITY)));
             // Les bouffées de fumée sont masquées par le décor, mais ne se masquent pas entre elles.
             unsafe { gl::glDepthMask(0) };
-            ctx.draw(0, scene.sprites.len() as i32 / 4 * 6, 1);
+            ctx.draw(0, sprites.len() as i32 / 4 * 6, 1);
             unsafe { gl::glDepthMask(1) };
         }
         ctx.end_render_pass();
@@ -616,6 +710,8 @@ impl Renderer {
             frame: frame(base, Mat4::IDENTITY),
             opts: vec4(0.0, 0.0, flag(shadow), 0.0),
             paint: Vec4::ZERO,
+            hinge: Vec4::ZERO,
+            hole: Vec4::ZERO,
             rest: rest.map(|p| p.extend(0.0)),
             delta: [Vec4::ZERO; NODES],
         };
@@ -639,13 +735,25 @@ impl Renderer {
             let inverse = model.inverse();
             let paint = PAINTS[car.look.paint as usize % PAINTS.len()].1;
             uniforms.frame = frame(base, model);
-            uniforms.opts = vec4(1.0, flag(car.brake), flag(shadow), 0.0);
+            let (raised, bright) = lamps::stage(car.look.model, car.lights);
+            uniforms.opts = vec4(1.0, flag(car.brake), flag(shadow), bright);
             uniforms.paint = vec4(paint[0], paint[1], paint[2], 1.0);
             uniforms.delta = std::array::from_fn(|i| (inverse.transform_point3(car.points[i]) - rest[i]).extend(0.0));
             let cars = self.cars.borrow();
-            let Some((mesh, body)) = &cars[car.look.model as usize % CARS.len()] else { continue };
-            let skin = |t| if t == CAR_TEXTURE { *body } else { self.white };
-            draw_mesh(ctx, mesh, &uniforms, |t| vec![skin(t), shadow_map, envmap]);
+            let Some(CarModel { mesh, body, lamps, blocks }) = &cars[car.look.model as usize % CARS.len()] else { continue };
+            let skin = |t| vec![if t == CAR_TEXTURE { *body } else { self.white }, shadow_map, envmap];
+            // Fermés, les blocs ne sont pas dessinés : la carrosserie est entière
+            let lifted = lamps.blocks.as_ref().zip(blocks.as_ref()).filter(|_| raised > 0.0);
+            if let Some((b, _)) = lifted {
+                uniforms.hinge = vec4(b.hinge.x, b.hinge.y, 0.0, 1.0);
+                uniforms.hole = Vec4::from_array(b.rect);
+            }
+            draw_mesh(ctx, mesh, &uniforms, skin);
+            if let Some((b, blocks)) = lifted {
+                uniforms.hinge = vec4(b.hinge.x, b.hinge.y, b.angle * raised, 0.0);
+                draw_mesh(ctx, blocks, &uniforms, skin);
+            }
+            uniforms.hinge = Vec4::ZERO;
 
             let rim = &self.rims[car.look.wheels as usize % self.rims.len()];
             for wheel in 0..4 {

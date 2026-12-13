@@ -10,7 +10,7 @@ Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte cho
 
 ## Commandes
 
-Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `C` pour changer de vue (poursuite, capot, devant la grille), `Échap` pour le menu.
+Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `F` pour les phares, `C` pour changer de vue (poursuite, capot, devant la grille), `Échap` pour le menu.
 
 Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte un rapport et `A` rétrograde ; la marche arrière reste sur la touche de frein, à l'arrêt.
 
@@ -19,6 +19,10 @@ On y choisit aussi :
 - **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar.
 - **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.
 - **Antiblocage (ABS)** : coupé, un frein gardé enfoncé bloque les roues ; il faut freiner par impulsions.
+
+## Nuit et phares
+
+La ligne **Moment** du menu fait jouer de jour ou de nuit ; là aussi, les joueurs suivent l'hôte. De nuit, les phares s'allument au départ. Les phares escamotables (AE86, RX-7 FC3S et FD3S, NSX, 180SX, F40) sortent du capot à l'allumage et y rentrent à l'extinction. On peut aussi les essayer au garage.
 
 ## Circuits
 
