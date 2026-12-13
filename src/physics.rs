@@ -408,9 +408,9 @@ impl Car {
             let v = self.vel[node(0, 0, plane)] + self.vel[node(2, 0, plane)];
             v.dot(left).atan2(v.dot(f))
         };
-        // Arrière qui décroche dans le sens du virage : le volant en demande moins.
-        let slide = ((-course(1) * input - 0.06) / 0.10).clamp(0.0, 1.0);
-        let wanted = (course(4) * 0.88 + input * PEAK * (1.0 - 0.8 * slide)).clamp(-0.6, 0.6);
+        // Arrière qui décroche au-delà de 10 degrés : le volant en demande moins, puis contre-braque.
+        let slide = ((-course(1) * input - 0.17) / 0.17).clamp(0.0, 1.0);
+        let wanted = (course(4) + input * PEAK * (1.0 - 1.5 * slide)).clamp(-0.6, 0.6);
         slow + (wanted - slow) * ((speed - 4.0) / 6.0).min(1.0)
     }
 
@@ -507,8 +507,8 @@ impl Car {
             let (friction, drag) = surface.tyre();
             let mut grip = friction * spec.grip * load;
             if self.realistic {
-                // Pneus modernes, l'arrière un peu plus large ; chargé, un pneu tient un peu moins bien qu'à proportion.
-                grip *= if rear { 1.27 } else { 1.10 } * (1.0 - 0.05 * (load / 3_100.0 - 1.0)).clamp(0.85, 1.05);
+                // Pneus de route, l'arrière un peu plus large ; chargé, un pneu tient un peu moins bien qu'à proportion.
+                grip *= if rear { 1.0 } else { 0.92 } * (1.0 - 0.05 * (load / 3_100.0 - 1.0)).clamp(0.85, 1.05);
             }
             // Sans ABS, garder le frein enfoncé bloque les roues, l'avant d'abord ; il faut doser par impulsions.
             let free = key(NO_ABS);
@@ -539,7 +539,7 @@ impl Car {
                     }
                 }
                 if self.realistic && !key(NO_TCS) {
-                    let room = grip * spare.max(0.12) * 0.95;
+                    let room = grip * spare.max(0.6) * 0.95; // assez pour faire glisser l'arrière à l'accélérateur
                     if drive.abs() > room {
                         self.limits |= 16 << i;
                         drive = drive.signum() * room;
@@ -1005,15 +1005,15 @@ mod tests {
         if v.length() < 3.0 { 0.0 } else { f.angle_between(v).to_degrees() }
     }
 
-    /// Plein gaz et volant à fond, puis brusque changement de direction : (dérive maximale, accélération latérale).
-    fn swerve(model: u8, realistic: bool, speed: f32) -> (f32, f32) {
+    /// Plein gaz et volant à fond, puis brusque changement de direction : (dérive maximale, accélération latérale, dérive une fois les touches relâchées).
+    fn swerve(model: u8, realistic: bool, speed: f32) -> (f32, f32, f32) {
         let mut s = sim(vec![], 1);
         s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
         run(&mut s, 1.0);
         let c = car(&mut s, 0);
         (c.vel, c.realistic) = ([Vec3::Z * speed; NODES], realistic);
         let (mut worst, mut pull) = (0.0f32, 0.0f32);
-        for (keys, seconds) in [(THROTTLE | LEFT, 2.5), (THROTTLE | RIGHT, 2.5), (LEFT, 1.0), (THROTTLE, 1.0)] {
+        for (keys, seconds) in [(THROTTLE | LEFT, 2.5), (THROTTLE | RIGHT, 2.5), (LEFT, 1.0), (0, 1.5)] {
             for _ in 0..(seconds / TICK) as i32 {
                 car(&mut s, 0).keys = keys;
                 let before = car(&mut s, 0).velocity();
@@ -1021,12 +1021,12 @@ mod tests {
                 let c = car(&mut s, 0);
                 worst = worst.max(drift(c));
                 let v = c.velocity();
-                pull += (v - before).dot(v.cross(Vec3::Y).normalize_or_zero()).abs() / TICK / (7.0 / TICK);
+                pull += (v - before).dot(v.cross(Vec3::Y).normalize_or_zero()).abs() / TICK / (7.5 / TICK);
             }
         }
         let (_, up) = wheel_frame(&car(&mut s, 0).pos, 0, 0.0);
         assert!(up.y > 0.95, "{} se retourne", SPECS[model as usize].name);
-        (worst, pull)
+        (worst, pull, drift(car(&mut s, 0)))
     }
 
     #[test]
@@ -1036,7 +1036,7 @@ mod tests {
             for speed in [15.0, 28.0, 45.0] {
                 let (old, new) = (swerve(model, false, speed), swerve(model, true, speed));
                 println!("{} à {:.0} km/h : classique {old:.1?}, réaliste {new:.1?} (dérive en degrés, m/s²)", SPECS[model as usize].name, speed * 3.6);
-                bad |= new.0 > 14.0;
+                bad |= new.0 > 35.0 || new.2 > 8.0;
             }
         }
         assert!(!bad);
