@@ -12,11 +12,14 @@ use std::time::{Duration, Instant};
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MBC";
+const MAGIC: &[u8; 3] = b"MBD";
 /// Bit ajouté au rapport quand les phares sont allumés, et au circuit quand il fait nuit.
 const LIT: u8 = 128;
 /// Bit ajouté au rapport en conduite réaliste.
 const REAL: u8 = 64;
+/// Bits ajoutés au rapport : boîte manuelle complète, et pédale d'embrayage enfoncée.
+const FULL: u8 = 16;
+const CLUTCH: u8 = 32;
 /// Magie, joueur, voiture, tick, braquage, touches, rapport, circuit, apparence, roues à la limite, turbo, rapport engagé, couple avant
 const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 3 + 1 + 1 + 1 + 1;
 const SNAPSHOT_LEN: usize = HEADER + 12 + POINTS * 6;
@@ -47,6 +50,7 @@ pub struct Snapshot {
     /// Rapport engagé, 0 pour la première, et passage automatique en cours.
     pub engaged: u8,
     pub shifting: bool,
+    pub clutch: bool,
     /// Couple aux roues avant, en kg·m.
     pub front_torque: f32,
     pub points: [Vec3; POINTS],
@@ -59,7 +63,7 @@ fn encode(you: usize, id: usize, tick: u32, map: u8, car: &Car) -> Vec<u8> {
     out.extend([you as u8, id as u8]);
     out.extend(tick.to_le_bytes());
     out.extend(car.steer.to_le_bytes());
-    out.extend([car.keys, car.gear | car.lights as u8 * LIT, map, car.look.model, car.look.paint, car.look.wheels, car.limits, (car.boost * 255.0) as u8, car.engaged | car.is_shifting() as u8 * LIT, (car.front_torque * 4.0) as u8]);
+    out.extend([car.keys, car.gear | car.lights as u8 * LIT, map, car.look.model, car.look.paint, car.look.wheels, car.limits, (car.boost * 255.0) as u8, car.engaged | car.is_shifting() as u8 * LIT | car.clutch as u8 * CLUTCH, (car.front_torque * 4.0) as u8]);
     for v in points[0].to_array() {
         out.extend(v.to_le_bytes());
     }
@@ -103,7 +107,8 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
         look: look(&b[16..19])?,
         limits: b[19],
         boost: b[20] as f32 / 255.0,
-        engaged: (b[21] & !LIT).min(REVERSE - 1),
+        engaged: (b[21] & !(LIT | CLUTCH)).min(REVERSE - 1),
+        clutch: b[21] & CLUTCH != 0,
         shifting: b[21] & LIT != 0,
         front_torque: b[22] as f32 / 4.0,
         points: std::array::from_fn(|p| {
@@ -118,6 +123,9 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
 pub struct Setup {
     /// 0 : boîte automatique ; sinon rapport choisi.
     pub gear: u8,
+    /// Boîte manuelle complète, et pédale d'embrayage enfoncée.
+    pub full: bool,
+    pub clutch: bool,
     pub lights: bool,
     pub realistic: bool,
     /// Aide au redressement, de 0 à 10.
@@ -127,7 +135,7 @@ pub struct Setup {
 }
 
 pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, setup: Setup, look: Look) {
-    let gear = setup.gear | setup.lights as u8 * LIT | setup.realistic as u8 * REAL;
+    let gear = setup.gear | setup.lights as u8 * LIT | setup.realistic as u8 * REAL | setup.full as u8 * FULL | setup.clutch as u8 * CLUTCH;
     // Une perte est sans effet : l'état complet repart à l'image suivante.
     let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear, setup.assist, setup.grip, look.model, look.paint, look.wheels], host);
 }
@@ -187,7 +195,8 @@ fn serve(socket: UdpSocket) {
             }
             if let Some(car) = &mut sim.cars[slot] {
                 car.keys = keys;
-                car.gear = (gear & !(LIT | REAL)).min(REVERSE);
+                car.gear = (gear & !(LIT | REAL | FULL | CLUTCH)).min(REVERSE);
+                (car.full, car.clutch) = (gear & FULL != 0, gear & FULL != 0 && gear & CLUTCH != 0);
                 car.realistic = gear & REAL != 0;
                 car.assist = assist.min(10) as f32 / 10.0;
                 car.grip = 0.5 + grip.min(20) as f32 * 0.05;
@@ -244,7 +253,7 @@ mod tests {
         sockets[0].send_to(b"n'importe quoi", host).unwrap();
         let mut last: [[Option<Snapshot>; 2]; 2] = Default::default();
         for _ in 0..180 {
-            send_keys(&sockets[0], host, THROTTLE, Setup { gear: 2, lights: true, realistic: true, assist: 10, grip: 10 }, Look { model: 2, paint: 3, wheels: 1 });
+            send_keys(&sockets[0], host, THROTTLE, Setup { gear: 2, full: true, clutch: false, lights: true, realistic: true, assist: 10, grip: 10 }, Look { model: 2, paint: 3, wheels: 1 });
             send_keys(&sockets[1], host, 0, Setup::default(), Look::default());
             for (s, seen) in sockets.iter().zip(&mut last) {
                 receive(s, |d, _| {

@@ -44,6 +44,8 @@ enum Slip {
 /// Régime au ralenti, et chute du régime embrayage ouvert, en tours par minute et par seconde.
 const IDLE: f32 = 900.0;
 const COAST: f32 = 2_800.0;
+/// Durée pendant laquelle le régime se maintient quand le joueur débraye, en secondes.
+const HOLD: f32 = 1.5;
 
 /// Déplacement de la caméra voulu par le joueur, à la souris.
 struct FreeCamera {
@@ -127,6 +129,9 @@ struct Replay {
     /// Rapport engagé, 0 pour la première.
     engaged: u8,
     throttle: bool,
+    model: u8,
+    /// Durée depuis que la pédale d'embrayage est enfoncée, en secondes.
+    clutch: Option<f32>,
     keys: u8,
     limits: u8,
     boost: f32,
@@ -191,7 +196,8 @@ impl Replay {
         }
         self.throttle = b.keys & THROTTLE != 0 && !b.shifting;
         let launch = if self.throttle && self.speed.abs() < 5.0 { 3200.0 } else { 0.0 };
-        (self.manual, self.engaged) = (b.gear, b.engaged);
+        (self.manual, self.engaged, self.model) = (b.gear, b.engaged, b.look.model);
+        self.clutch = b.clutch.then(|| self.clutch.unwrap_or(0.0) + dt);
         // Roues qui patinent : le moteur s'emballe.
         let flare = if (0..4).any(|w| self.wheelslip(w) == Slip::Spinning) { 1500.0 } else { 0.0 };
         let (shifting, engaged) = (b.shifting, b.engaged);
@@ -209,13 +215,17 @@ impl Replay {
 
     /// Fait évoluer le régime moteur ; `least` : régime tenu au démarrage, `flare` : emballement des roues.
     fn rev(&mut self, shifting: bool, engaged: u8, flare: f32, least: f32, dt: f32) {
-        let revving = engaged + 1 == NEUTRAL && self.throttle;
-        let (target, fall) = if shifting || engaged + 1 == NEUTRAL {
+        let open = engaged + 1 == NEUTRAL || self.clutch.is_some();
+        let revving = open && self.throttle;
+        let (target, fall) = if !revving && self.clutch.is_some_and(|t| t < HOLD) {
+            // Débrayé par le joueur : le régime l'attend, le temps de changer de rapport.
+            (self.rpm, 0.0)
+        } else if shifting || open {
             // Embrayage ouvert, gaz relâchés : le moteur ralentit seul, retenu par son volant d'inertie.
             (if revving { REDLINE } else { IDLE }, COAST)
         } else {
             // Puis l'embrayage ramène le régime à celui des roues.
-            ((drivetrain(self.speed, engaged + 1).1 + flare).max(least).min(REDLINE), 9_000.0)
+            ((drivetrain(self.model, self.speed, engaged + 1).1 + flare).max(least).min(REDLINE), 9_000.0)
         };
         let rise = if revving { 8_000.0 } else { 14_000.0 };
         let near = (target - self.rpm) * (dt * 12.0).min(1.0);
@@ -315,7 +325,9 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     let (mut latest, mut last_packet, started) = (0u32, get_time(), get_time());
     let mut view_tick = 0.0f64;
     let mut eye = Vec3::splat(f32::MAX);
-    let mut gear = app.controls.manual as u8;
+    let mut gear = app.controls.manual() as u8;
+    // Dernière demande de rapport refusée, faute d'avoir débrayé
+    let mut refused = f64::MIN;
     // La nuit, les phares s'allument d'eux-mêmes au départ.
     let (mut lights, mut night) = (false, None);
     let mut camera = FreeCamera::new();
@@ -345,13 +357,18 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             camera.returning = true;
         }
         camera.settle(dt);
-        if app.controls.manual {
+        let (full, clutch) = (app.controls.full(), driving && app.controls.clutch());
+        if app.controls.manual() {
+            let mut step = if driving { app.controls.shift() } else { 0 };
+            if full && !clutch && step != 0 {
+                (step, refused) = (0, get_time());
+                app.audio.play(Sound::Ratchet, 0.5);
+            }
             // Une voiture réparée repart arrêtée, donc en première.
             gear = match gear {
                 _ if keys & RESET != 0 => 1,
                 0 => replays[me].engaged + 1, // boîte manuelle choisie en pleine partie
-                _ if driving => shift(gear, app.controls.shift(), replays[me].speed),
-                _ => gear,
+                _ => shift(app.look.model, gear, step, replays[me].speed),
             };
         } else {
             gear = 0;
@@ -360,7 +377,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             lights = !lights;
             app.audio.play(Sound::Click, 0.6);
         }
-        net::send_keys(&socket, host, keys, net::Setup { gear, lights, realistic: app.prefs.realistic, assist: app.prefs.assist, grip: app.prefs.grip }, app.look);
+        net::send_keys(&socket, host, keys, net::Setup { gear, full, clutch, lights, realistic: app.prefs.realistic, assist: app.prefs.assist, grip: app.prefs.grip }, app.look);
         net::receive(&socket, |data, from| {
             let Some(s) = net::decode(data).filter(|_| from == host) else { return };
             // L'hôte a redémarré : ses ticks repartent de zéro.
@@ -477,6 +494,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             boost: mine_now.boost,
             front_torque: mine_now.front_torque,
             throttle: mine_now.throttle,
+            clutch: full.then(|| if clutch { hud::Clutch::Open } else if get_time() - refused < 0.6 { hud::Clutch::Refused } else { hud::Clutch::Closed }),
             active: (mine_now.limits & 15 != 0, mine_now.limits >> 4 != 0),
             lights,
         };
@@ -493,7 +511,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             ui.text(&ui.medium, &format!("{} joueurs", cars.len()), (26.0, 40.0), 24.0, 0.0, WHITE);
         }
         if get_time() - started < 12.0 && pause.is_none() {
-            let help = app.controls.help();
+            let help = app.controls.help(gearbox(app.look.model).count());
             let width = |line: &String| measure_text(line, Some(&ui.medium), (20.0 * k).round().max(1.0) as u16, 1.0).width;
             let (w, h) = (help.iter().map(width).fold(0.0, f32::max) + 24.0 * k, 10.0 + 26.0 * help.len() as f32);
             draw_rectangle(14.0 * k, 136.0 * k, w, h * k, Color::new(0.02, 0.035, 0.07, 0.72));
@@ -591,6 +609,26 @@ mod tests {
         assert!(c.orbit(eye, target).distance(eye) < 0.02 && !c.returning);
     }
 
+    /// Boîte complète : le régime ne baisse pas pendant qu'on débraye, et monte si l'on accélère.
+    #[test]
+    fn engine_speed_holds_while_the_clutch_is_down() {
+        let mut r = Replay { rpm: 6000.0, speed: 16.0, clutch: Some(0.2), ..Default::default() };
+        for gear in [0, 0, 1, 1, 1] {
+            r.rev(false, gear, 0.0, 0.0, 0.1);
+        }
+        assert_eq!(r.rpm, 6000.0);
+        r.throttle = true;
+        for _ in 0..6 {
+            r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
+        }
+        assert!(r.rpm > 6_300.0);
+        (r.throttle, r.clutch) = (false, None);
+        for _ in 0..60 {
+            r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
+        }
+        assert!((r.rpm - drivetrain(0, 16.0, 2).1).abs() < 60.0); // embrayé : régime des roues
+    }
+
     /// Passage de rapport : le régime descend lentement embrayage ouvert, puis rejoint celui des roues.
     #[test]
     fn engine_speed_falls_gently_during_a_shift() {
@@ -603,7 +641,7 @@ mod tests {
         for _ in 0..40 {
             r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
         }
-        assert!((r.rpm - drivetrain(16.0, 2).1).abs() < 60.0);
+        assert!((r.rpm - drivetrain(0, 16.0, 2).1).abs() < 60.0);
         // Au point mort, l'accélérateur fait monter le moteur sans bouger la voiture.
         r.throttle = true;
         for _ in 0..90 {

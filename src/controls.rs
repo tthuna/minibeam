@@ -5,7 +5,7 @@ use macroquad::prelude::{is_key_down, is_key_pressed, KeyCode};
 
 /// Nom de chaque action et touche par défaut.
 /// miniquad lit la position physique : W/A/Q sont les touches Z/Q/A d'un clavier AZERTY.
-pub const ACTIONS: [(&str, KeyCode); 11] = [
+pub const ACTIONS: [(&str, KeyCode); 12] = [
     ("Accélérer", KeyCode::W),
     ("Freiner / reculer", KeyCode::S),
     ("Gauche", KeyCode::A),
@@ -17,6 +17,7 @@ pub const ACTIONS: [(&str, KeyCode); 11] = [
     ("Changer de vue", KeyCode::C),
     ("Phares", KeyCode::F),
     ("Recentrer la caméra", KeyCode::V),
+    ("Embrayage", KeyCode::LeftShift),
 ];
 /// Bits envoyés à l'hôte pour les premières actions ; les rapports sont gérés à part.
 const BITS: [u8; 6] = [THROTTLE, BRAKE, LEFT, RIGHT, HANDBRAKE, RESET];
@@ -25,6 +26,10 @@ const DOWN: usize = 7;
 const VIEW: usize = 8;
 const LIGHTS: usize = 9;
 const CENTER: usize = 10;
+const CLUTCH: usize = 11;
+
+/// Boîtes proposées ; la dernière demande de débrayer pour changer de rapport.
+pub const GEARBOXES: [&str; 3] = ["Automatique", "Manuelle", "Manuelle + embrayage"];
 
 /// Les flèches conduisent aussi, tant qu'elles ne servent pas à autre chose.
 const ARROWS: [(KeyCode, u8); 4] =
@@ -111,20 +116,21 @@ const KEYS: &[(KeyCode, &str)] = &[
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Controls {
-    pub manual: bool,
+    /// Boîte choisie, indice dans GEARBOXES.
+    pub gearbox: u8,
     keys: [KeyCode; ACTIONS.len()],
 }
 
 impl Default for Controls {
     fn default() -> Self {
-        Controls { manual: false, keys: ACTIONS.map(|a| a.1) }
+        Controls { gearbox: 0, keys: ACTIONS.map(|a| a.1) }
     }
 }
 
 impl Controls {
-    /// Boîte manuelle puis code de chaque touche ; touches par défaut si l'une est inconnue ou en double.
+    /// Boîte choisie puis code de chaque touche ; touches par défaut si l'une est inconnue ou en double.
     pub fn parse(mut numbers: impl Iterator<Item = Option<u16>>) -> Self {
-        let mut c = Controls { manual: numbers.next().flatten() == Some(1), ..Default::default() };
+        let mut c = Controls { gearbox: numbers.next().flatten().filter(|b| (*b as usize) < GEARBOXES.len()).unwrap_or(0) as u8, ..Default::default() };
         // Une action ajoutée depuis l'enregistrement n'a pas de code : elle prend sa touche par défaut,
         // ou la première libre si le joueur avait donné celle-ci à autre chose.
         let mut keys = [None; ACTIONS.len()];
@@ -146,7 +152,21 @@ impl Controls {
 
     pub fn save(&self) -> String {
         let codes = self.keys.map(|k| (k as u16).to_string());
-        format!("{} {}", self.manual as u8, codes.join(" "))
+        format!("{} {}", self.gearbox, codes.join(" "))
+    }
+
+    pub fn manual(&self) -> bool {
+        self.gearbox > 0
+    }
+
+    /// Boîte manuelle complète, avec la pédale d'embrayage.
+    pub fn full(&self) -> bool {
+        self.gearbox == 2
+    }
+
+    /// Pédale d'embrayage enfoncée.
+    pub fn clutch(&self) -> bool {
+        self.full() && is_key_down(self.keys[CLUTCH])
     }
 
     pub fn reset_keys(&mut self) {
@@ -196,14 +216,17 @@ impl Controls {
     }
 
     /// Rappel des touches, affiché en début de partie.
-    pub fn help(&self) -> Vec<String> {
+    /// `gears` : nombre de rapports de la voiture.
+    pub fn help(&self, gears: u8) -> Vec<String> {
         let n = |i: usize| self.name(i);
         let mut lines = vec![format!(
             "{} {} {} {} : conduire    {} : frein à main    {} : réparer    {} : changer de vue    {} : phares    Échap : pause",
             n(0), n(2), n(1), n(3), n(4), n(5), n(VIEW), n(LIGHTS)
         )];
-        if self.manual {
-            lines.push(format!("Boîte manuelle : R N 1 2 3 4 5 6    {} : monter    {} : descendre", n(UP), n(DOWN)));
+        if self.manual() {
+            let clutch = if self.full() { format!("    {} : embrayage, à tenir pour changer", n(CLUTCH)) } else { String::new() };
+            let gears: Vec<_> = (1..=gears).map(|g| g.to_string()).collect();
+            lines.push(format!("Boîte manuelle : R N {}    {} : monter    {} : descendre{clutch}", gears.join(" "), n(UP), n(DOWN)));
         }
         lines.push(format!("Souris : clic maintenu pour tourner la caméra, molette pour l'éloigner    {} : recentrer", n(CENTER)));
         lines
@@ -227,14 +250,15 @@ mod tests {
 
     #[test]
     fn controls_survive_saving_and_damaged_files() {
-        let mut c = Controls { manual: true, ..Default::default() };
+        let mut c = Controls { gearbox: 2, ..Default::default() };
         assert!(c.assign(UP, KeyCode::PageUp));
         assert_eq!(parse(&c.save()), c);
         assert_eq!(parse(""), Controls::default());
-        assert_eq!(parse("1 87 87 87"), Controls { manual: true, ..Default::default() });
-        // Fichier d'avant l'ajout de « Phares » et de « Recentrer » : les touches choisies sont gardées.
+        assert_eq!(parse("1 87 87 87"), Controls { gearbox: 1, ..Default::default() });
+        assert_eq!(parse("9"), Controls::default());
+        // Fichier d'avant l'ajout de « Phares », « Recentrer » et « Embrayage » : les touches choisies sont gardées.
         let old = c.save();
-        let old = old.rsplitn(3, ' ').last().unwrap();
+        let old = old.rsplitn(4, ' ').last().unwrap();
         assert_eq!(parse(old), c);
         // La touche par défaut des phares servait déjà : ils en prennent une libre.
         let busy = old.replace(&(KeyCode::C as u16).to_string(), &(KeyCode::F as u16).to_string());

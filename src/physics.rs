@@ -114,6 +114,34 @@ pub struct Spec {
     /// Fermeté des ressorts : fréquence d'oscillation de la caisse, en hertz.
     pub ride: f32,
     pub diff: Diff,
+    pub gearbox: Gearbox,
+}
+
+/// Boîte de vitesses du vrai modèle.
+pub struct Gearbox {
+    /// Démultiplication de chaque rapport, de la première au dernier.
+    pub ratios: &'static [f32],
+    /// Rapport de pont.
+    axle: f32,
+    /// Régime maximal du vrai moteur, en tr/min ; tous les compteurs du jeu s'arrêtent à REDLINE.
+    redline: f32,
+    /// Circonférence des roues motrices, en mètres.
+    tyre: f32,
+}
+
+impl Gearbox {
+    pub fn count(&self) -> u8 {
+        self.ratios.len() as u8
+    }
+
+    /// Vitesse au régime maximal d'un rapport (0 pour la première), en m/s.
+    pub fn top(&self, index: usize) -> f32 {
+        self.redline / 60.0 * self.tyre / (self.ratios[index.min(self.ratios.len() - 1)] * self.axle)
+    }
+}
+
+pub fn gearbox(model: u8) -> &'static Gearbox {
+    &SPECS[model as usize].gearbox
 }
 
 /// Différentiel des essieux moteurs.
@@ -156,35 +184,37 @@ impl Diff {
     }
 }
 
+/// L'Impreza de rallye garde une boîte à six rapports imaginée : les vrais changeaient à chaque épreuve.
+/// Ceux de l'Alpina et les ponts de la 250 GTO et de la FD3S sont les plus plausibles, faute de source sûre.
+/// Le cinquième rapport des Volvo est leur surmultiplicateur électrique.
 pub const SPECS: [Spec; 21] = [
-    Spec { name: "Subaru Impreza WRX STi", about: "Berline GC8, boxer turbo", power: 206_000.0, front: 0.42, grip: 1.0, boost: 1.1, lightness: 1.0, ride: 1.75, diff: Diff::Clutch },
-    Spec { name: "Subaru Impreza Rallye", about: "GC8 préparée, livrée 58", power: 228_000.0, front: 0.5, grip: 1.06, boost: 1.5, lightness: 1.0, ride: 1.9, diff: Diff::Clutch },
-    Spec { name: "Subaru BRZ", about: "Coupé propulsion, boxer atmosphérique", power: 172_000.0, front: 0.0, grip: 1.0, boost: 0.0, lightness: 1.0, ride: 1.8, diff: Diff::Torsen },
-    Spec { name: "Nissan Skyline GT-R R32", about: "BNR32, six cylindres biturbo RB26", power: 206_000.0, front: 0.30, grip: 1.03, boost: 0.9, lightness: 1.0, ride: 1.8, diff: Diff::Clutch },
-    Spec { name: "Nissan Skyline GT-R R34", about: "BNR34, RB26DETT biturbo", power: 243_000.0, front: 0.35, grip: 1.06, boost: 1.0, lightness: 1.0, ride: 1.95, diff: Diff::Clutch },
-    Spec { name: "Toyota Sprinter Trueno AE86", about: "Coupé panda, 4A-GE atmosphérique", power: 96_000.0, front: 0.0, grip: 0.92, boost: 0.0, lightness: 1.0, ride: 1.7, diff: Diff::Clutch },
-    Spec { name: "Subaru Impreza STi Type R", about: "Coupé GC8 deux portes, boxer turbo", power: 206_000.0, front: 0.38, grip: 1.02, boost: 1.2, lightness: 1.0, ride: 1.85, diff: Diff::Clutch },
-    Spec { name: "Mazda RX-7 FC3S", about: "Savanna RX-7, rotatif 13B turbo", power: 151_000.0, front: 0.0, grip: 0.98, boost: 0.75, lightness: 1.0, ride: 1.7, diff: Diff::Viscous },
-    Spec { name: "Mazda RX-7 FD3S", about: "Rotatif 13B-REW biturbo séquentiel", power: 188_000.0, front: 0.0, grip: 1.04, boost: 0.8, lightness: 0.99, ride: 1.9, diff: Diff::Torsen },
-    Spec { name: "Honda NSX", about: "Moteur central, V6 VTEC atmosphérique", power: 201_000.0, front: 0.0, grip: 1.06, boost: 0.0, lightness: 0.91, ride: 1.95, diff: Diff::Clutch },
-    Spec { name: "Nissan 180SX", about: "RPS13, SR20DET turbo", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.02, ride: 1.7, diff: Diff::Viscous },
-    Spec { name: "Nissan Sil80", about: "180SX à face avant de Silvia S13", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.04, ride: 1.8, diff: Diff::Clutch },
-    Spec { name: "Citroën BX GTi 16 S", about: "Traction, 1.9 seize soupapes", power: 118_000.0, front: 1.0, grip: 0.93, boost: 0.0, lightness: 1.17, ride: 1.35, diff: Diff::Open },
-    Spec { name: "Peugeot 205 GTI 1.9", about: "Petite traction, 1.9 injection", power: 96_000.0, front: 1.0, grip: 0.94, boost: 0.0, lightness: 1.38, ride: 1.6, diff: Diff::Open },
-    Spec { name: "Renault Super 5 GT Turbo", about: "Traction légère, 1.4 turbo", power: 88_000.0, front: 1.0, grip: 0.92, boost: 0.7, lightness: 1.47, ride: 1.6, diff: Diff::Open },
-    Spec { name: "BMW Alpina B6 3.5", about: "E30 préparée, six cylindres 3.5", power: 192_000.0, front: 0.0, grip: 0.98, boost: 0.0, lightness: 1.04, ride: 1.65, diff: Diff::Clutch },
-    Spec { name: "Volvo 240 Turbo", about: "Berline suédoise, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.89, boost: 0.7, lightness: 0.93, ride: 1.4, diff: Diff::Open },
-    Spec { name: "Volvo 240 Turbo break", about: "Le grand break, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.88, boost: 0.7, lightness: 0.89, ride: 1.35, diff: Diff::Open },
-    Spec { name: "Mercedes 190 E Evo II", about: "2.5-16 Evolution II, 502 exemplaires", power: 173_000.0, front: 0.0, grip: 1.04, boost: 0.0, lightness: 0.93, ride: 1.8, diff: Diff::Clutch },
-    Spec { name: "Ferrari F40", about: "V8 biturbo, moteur central", power: 352_000.0, front: 0.0, grip: 1.12, boost: 1.1, lightness: 1.01, ride: 2.2, diff: Diff::Clutch },
-    Spec { name: "Ferrari 250 GTO", about: "V12 3.0, légende de 1962", power: 221_000.0, front: 0.0, grip: 0.90, boost: 0.0, lightness: 1.25, ride: 1.5, diff: Diff::Clutch },
+    Spec { name: "Subaru Impreza WRX STi", about: "Berline GC8, boxer turbo", power: 206_000.0, front: 0.42, grip: 1.0, boost: 1.1, lightness: 1.0, ride: 1.75, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.166, 1.882, 1.296, 0.972, 0.738], axle: 4.444, redline: 8000.0, tyre: 1.92 } },
+    Spec { name: "Subaru Impreza Rallye", about: "GC8 préparée, livrée 58", power: 228_000.0, front: 0.5, grip: 1.06, boost: 1.5, lightness: 1.0, ride: 1.9, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[5.0, 3.077, 2.162, 1.633, 1.29, 1.0], axle: 2.97, redline: 7200.0, tyre: 1.98 } },
+    Spec { name: "Subaru BRZ", about: "Coupé propulsion, boxer atmosphérique", power: 172_000.0, front: 0.0, grip: 1.0, boost: 0.0, lightness: 1.0, ride: 1.8, diff: Diff::Torsen, gearbox: Gearbox { ratios: &[3.626, 2.189, 1.541, 1.213, 1.0, 0.767], axle: 4.1, redline: 7500.0, tyre: 1.98 } },
+    Spec { name: "Nissan Skyline GT-R R32", about: "BNR32, six cylindres biturbo RB26", power: 206_000.0, front: 0.30, grip: 1.03, boost: 0.9, lightness: 1.0, ride: 1.8, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.214, 1.925, 1.302, 1.0, 0.752], axle: 4.111, redline: 7500.0, tyre: 1.98 } },
+    Spec { name: "Nissan Skyline GT-R R34", about: "BNR34, RB26DETT biturbo", power: 243_000.0, front: 0.35, grip: 1.06, boost: 1.0, lightness: 1.0, ride: 1.95, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.827, 2.36, 1.685, 1.312, 1.0, 0.793], axle: 3.545, redline: 8000.0, tyre: 2.05 } },
+    Spec { name: "Toyota Sprinter Trueno AE86", about: "Coupé panda, 4A-GE atmosphérique", power: 96_000.0, front: 0.0, grip: 0.92, boost: 0.0, lightness: 1.0, ride: 1.7, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.587, 2.022, 1.384, 1.0, 0.861], axle: 4.3, redline: 7600.0, tyre: 1.81 } },
+    Spec { name: "Subaru Impreza STi Type R", about: "Coupé GC8 deux portes, boxer turbo", power: 206_000.0, front: 0.38, grip: 1.02, boost: 1.2, lightness: 1.0, ride: 1.85, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.083, 2.062, 1.545, 1.151, 0.825], axle: 4.444, redline: 8000.0, tyre: 1.92 } },
+    Spec { name: "Mazda RX-7 FC3S", about: "Savanna RX-7, rotatif 13B turbo", power: 151_000.0, front: 0.0, grip: 0.98, boost: 0.75, lightness: 1.0, ride: 1.7, diff: Diff::Viscous, gearbox: Gearbox { ratios: &[3.483, 2.015, 1.391, 1.0, 0.719], axle: 4.1, redline: 7000.0, tyre: 1.98 } },
+    Spec { name: "Mazda RX-7 FD3S", about: "Rotatif 13B-REW biturbo séquentiel", power: 188_000.0, front: 0.0, grip: 1.04, boost: 0.8, lightness: 0.99, ride: 1.9, diff: Diff::Torsen, gearbox: Gearbox { ratios: &[3.483, 2.015, 1.391, 1.0, 0.719], axle: 4.1, redline: 8000.0, tyre: 1.99 } },
+    Spec { name: "Honda NSX", about: "Moteur central, V6 VTEC atmosphérique", power: 201_000.0, front: 0.0, grip: 1.06, boost: 0.0, lightness: 0.91, ride: 1.95, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.071, 1.952, 1.4, 1.033, 0.771], axle: 4.062, redline: 8000.0, tyre: 1.98 } },
+    Spec { name: "Nissan 180SX", about: "RPS13, SR20DET turbo", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.02, ride: 1.7, diff: Diff::Viscous, gearbox: Gearbox { ratios: &[3.321, 1.902, 1.308, 1.0, 0.759], axle: 4.083, redline: 7500.0, tyre: 1.97 } },
+    Spec { name: "Nissan Sil80", about: "180SX à face avant de Silvia S13", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.04, ride: 1.8, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.321, 1.902, 1.308, 1.0, 0.759], axle: 4.083, redline: 7500.0, tyre: 1.97 } },
+    Spec { name: "Citroën BX GTi 16 S", about: "Traction, 1.9 seize soupapes", power: 118_000.0, front: 1.0, grip: 0.93, boost: 0.0, lightness: 1.17, ride: 1.35, diff: Diff::Open, gearbox: Gearbox { ratios: &[2.923, 1.85, 1.28, 0.968, 0.756], axle: 4.428, redline: 7200.0, tyre: 1.85 } },
+    Spec { name: "Peugeot 205 GTI 1.9", about: "Petite traction, 1.9 injection", power: 96_000.0, front: 1.0, grip: 0.94, boost: 0.0, lightness: 1.38, ride: 1.6, diff: Diff::Open, gearbox: Gearbox { ratios: &[2.923, 1.85, 1.36, 1.069, 0.865], axle: 3.688, redline: 6500.0, tyre: 1.84 } },
+    Spec { name: "Renault Super 5 GT Turbo", about: "Traction légère, 1.4 turbo", power: 88_000.0, front: 1.0, grip: 0.92, boost: 0.7, lightness: 1.47, ride: 1.6, diff: Diff::Open, gearbox: Gearbox { ratios: &[3.091, 1.842, 1.32, 0.967, 0.758], axle: 3.733, redline: 6500.0, tyre: 1.71 } },
+    Spec { name: "BMW Alpina B6 3.5", about: "E30 préparée, six cylindres 3.5", power: 192_000.0, front: 0.0, grip: 0.98, boost: 0.0, lightness: 1.04, ride: 1.65, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.72, 2.4, 1.77, 1.26, 1.0], axle: 2.93, redline: 6600.0, tyre: 1.91 } },
+    Spec { name: "Volvo 240 Turbo", about: "Berline suédoise, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.89, boost: 0.7, lightness: 0.93, ride: 1.4, diff: Diff::Open, gearbox: Gearbox { ratios: &[4.03, 2.16, 1.37, 1.0, 0.79], axle: 3.73, redline: 6300.0, tyre: 1.93 } },
+    Spec { name: "Volvo 240 Turbo break", about: "Le grand break, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.88, boost: 0.7, lightness: 0.89, ride: 1.35, diff: Diff::Open, gearbox: Gearbox { ratios: &[4.03, 2.16, 1.37, 1.0, 0.79], axle: 3.73, redline: 6300.0, tyre: 1.93 } },
+    Spec { name: "Mercedes 190 E Evo II", about: "2.5-16 Evolution II, 502 exemplaires", power: 173_000.0, front: 0.0, grip: 1.04, boost: 0.0, lightness: 0.93, ride: 1.8, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[4.08, 2.52, 1.77, 1.26, 1.0], axle: 3.27, redline: 7700.0, tyre: 1.97 } },
+    Spec { name: "Ferrari F40", about: "V8 biturbo, moteur central", power: 352_000.0, front: 0.0, grip: 1.12, boost: 1.1, lightness: 1.01, ride: 2.2, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[2.769, 1.722, 1.227, 0.962, 0.767], axle: 3.9, redline: 7750.0, tyre: 2.09 } },
+    Spec { name: "Ferrari 250 GTO", about: "V12 3.0, légende de 1962", power: 221_000.0, front: 0.0, grip: 0.90, boost: 0.0, lightness: 1.25, ride: 1.5, diff: Diff::Clutch, gearbox: Gearbox { ratios: &[3.15, 1.95, 1.4, 1.0, 0.91], axle: 3.78, redline: 7500.0, tyre: 2.2 } },
 ];
 
 pub const REDLINE: f32 = 7200.0;
 
-/// Vitesse au régime maximal de chaque rapport, en m/s.
-const TOP: [f32; 6] = [16.0, 26.0, 37.0, 49.0, 62.0, 80.0];
-pub const GEARS: u8 = TOP.len() as u8;
+/// Nombre de rapports de la plus grande boîte ; voir `Gearbox::count` pour celle d'une voiture.
+pub const GEARS: u8 = 6;
 /// Point mort et marche arrière en boîte manuelle, à la suite des rapports.
 pub const NEUTRAL: u8 = GEARS + 1;
 pub const REVERSE: u8 = GEARS + 2;
@@ -256,15 +286,17 @@ fn cornering(slip: f32, peak: f32) -> f32 {
 }
 
 /// Rapport engagé (0 = première) et régime moteur pour une vitesse en m/s, en boîte automatique.
-pub fn gear_rpm(speed: f32) -> (usize, f32) {
-    let gear = TOP.iter().position(|t| speed.abs() < t * 0.97).unwrap_or(5);
-    (gear, (speed.abs() / TOP[gear] * REDLINE).clamp(950.0, REDLINE))
+pub fn gear_rpm(model: u8, speed: f32) -> (usize, f32) {
+    let b = gearbox(model);
+    let last = b.ratios.len() - 1;
+    let gear = (0..last).find(|g| speed.abs() < b.top(*g) * 0.97).unwrap_or(last);
+    (gear, (speed.abs() / b.top(gear) * REDLINE).clamp(950.0, REDLINE))
 }
 
 /// Comme `gear_rpm`, selon la boîte : `gear` vaut 0 en automatique, sinon le rapport choisi, NEUTRAL ou REVERSE.
-pub fn drivetrain(speed: f32, gear: u8) -> (usize, f32) {
+pub fn drivetrain(model: u8, speed: f32, gear: u8) -> (usize, f32) {
     if gear == 0 {
-        return gear_rpm(speed);
+        return gear_rpm(model, speed);
     }
     if gear == NEUTRAL {
         return (0, 950.0);
@@ -272,25 +304,26 @@ pub fn drivetrain(speed: f32, gear: u8) -> (usize, f32) {
     if gear == REVERSE {
         return (0, (speed.abs() / TOP_REVERSE * REDLINE).clamp(950.0, REDLINE));
     }
-    let index = (gear.min(GEARS) - 1) as usize;
-    (index, (speed.abs() / TOP[index] * REDLINE).clamp(950.0, REDLINE))
+    let b = gearbox(model);
+    let index = (gear.min(b.count()) - 1) as usize;
+    (index, (speed.abs() / b.top(index) * REDLINE).clamp(950.0, REDLINE))
 }
 
-/// Rapport manuel après une demande de changement, dans l'ordre R, N, 1 à 6.
+/// Rapport manuel après une demande de changement, dans l'ordre R, N, 1 à 5 ou 6 selon la voiture.
 /// Refuse de rétrograder en surrégime, et d'inverser le sens de marche en roulant.
-pub fn shift(gear: u8, step: i32, speed: f32) -> u8 {
+pub fn shift(model: u8, gear: u8, step: i32, speed: f32) -> u8 {
     const STILL: f32 = 2.0;
     match (gear, step) {
         (_, 0) => return gear,
         (REVERSE, s) => return if s > 0 { NEUTRAL } else { REVERSE },
         (NEUTRAL, s) if s < 0 => return if speed < STILL { REVERSE } else { NEUTRAL },
         // Du point mort, en roulant : le rapport qui convient à la vitesse.
-        (NEUTRAL, _) => return if speed < -STILL { NEUTRAL } else { gear_rpm(speed).0 as u8 + 1 },
+        (NEUTRAL, _) => return if speed < -STILL { NEUTRAL } else { gear_rpm(model, speed).0 as u8 + 1 },
         (1, s) if s < 0 => return NEUTRAL,
         _ => {}
     }
-    let wanted = (gear as i32 + step).clamp(1, GEARS as i32) as u8;
-    let overrev = wanted < gear && speed.abs() > TOP[wanted as usize - 1];
+    let wanted = (gear as i32 + step).clamp(1, gearbox(model).count() as i32) as u8;
+    let overrev = wanted < gear && speed.abs() > gearbox(model).top(wanted as usize - 1);
     if overrev { gear } else { wanted }
 }
 
@@ -321,6 +354,10 @@ pub struct Car {
     /// Rapport en cours d'engagement, et temps restant ; gaz coupés d'ici là.
     next: u8,
     shifting: f32,
+    /// Boîte manuelle complète : le joueur débraye lui-même, rien ne coupe les gaz à sa place.
+    pub full: bool,
+    /// Pédale d'embrayage enfoncée : le moteur n'entraîne plus les roues.
+    pub clutch: bool,
     /// Conduite réaliste plutôt que classique.
     pub realistic: bool,
     /// Aide au redressement en conduite réaliste, de 0 à 1.
@@ -425,6 +462,8 @@ impl Car {
             engaged: 0,
             next: 0,
             shifting: 0.0,
+            full: false,
+            clutch: false,
             realistic: false,
             assist: 1.0,
             grip: 1.0,
@@ -517,7 +556,12 @@ impl Car {
     fn gearbox(&mut self, speed: f32) {
         if self.gear > 0 {
             // Un second appui pendant le passage change sa destination, sans le rallonger.
-            self.next = self.gear.min(REVERSE) - 1;
+            let last = gearbox(self.look.model).count();
+            self.next = if self.gear < NEUTRAL { self.gear.min(last) } else { self.gear.min(REVERSE) } - 1;
+            if self.full {
+                (self.engaged, self.shifting) = (self.next, 0.0);
+                return;
+            }
             if self.shifting <= 0.0 && self.next != self.engaged {
                 self.shifting = SHIFT_TIME;
             }
@@ -535,7 +579,7 @@ impl Car {
             return;
         }
         // Marge en descendant : la vitesse perdue pendant un passage ne fait pas rétrograder aussitôt.
-        let (up, down) = (gear_rpm(speed).0 as u8, gear_rpm(speed.abs() / 0.85).0 as u8);
+        let (up, down) = (gear_rpm(self.look.model, speed).0 as u8, gear_rpm(self.look.model, speed.abs() / 0.85).0 as u8);
         if up > self.engaged || down < self.engaged {
             self.next = if up > self.engaged { up } else { down };
             self.shifting = SHIFT_TIME;
@@ -631,21 +675,22 @@ impl Car {
         // La touche frein passe en marche arrière une fois la voiture arrêtée.
         if spec.boost > 0.0 {
             // Le turbo ne souffle qu'avec du régime, et met du temps à se lancer.
-            let spool = ((drivetrain(speed, gear).1 - 1800.0) / 2200.0).clamp(0.0, 1.0);
+            let spool = ((drivetrain(self.look.model, speed, gear).1 - 1800.0) / 2200.0).clamp(0.0, 1.0);
             let wanted = if throttle { spool } else { 0.0 };
             // Le passage de rapport est trop court pour vider le circuit.
-            let fall = if self.is_shifting() && key(THROTTLE) { 0.8 } else { 6.0 };
+            let fall = if self.clutch || self.is_shifting() && key(THROTTLE) { 0.8 } else { 6.0 };
             self.boost += (wanted - self.boost).clamp(-fall * DT, 2.2 * DT);
         }
         // En boîte manuelle, le frein ne fait que freiner : la marche arrière se passe au levier.
         let reversing = self.gear == 0 && key(BRAKE) && !key(THROTTLE) && speed < 0.5;
-        let engine = if gear == NEUTRAL {
+        let engine = if gear == NEUTRAL || self.clutch {
             0.0
         } else if gear == REVERSE {
             if throttle && speed > -TOP_REVERSE { -5_000.0 } else { 0.0 }
         } else if throttle {
             // Courbe de puissance : pleine vers 6000 tr/min, creuse à bas régime
-            let (index, rpm) = drivetrain(speed, gear);
+            let (index, rpm) = drivetrain(self.look.model, speed, gear);
+            let top = spec.gearbox.top(index);
             let rev = rpm / 6000.0;
             let mut power = spec.power * (1.0 - 0.45 * (1.0 - rev).powi(2));
             if spec.boost > 0.0 {
@@ -655,9 +700,9 @@ impl Car {
             let pace = speed.abs().max(1.0);
             if self.gear > 1 {
                 // Rapport trop long : sous 3600 tr/min, la puissance chute avec le régime.
-                power *= (pace / TOP[index] * REDLINE / 3600.0).min(1.0);
+                power *= (pace / top * REDLINE / 3600.0).min(1.0);
             }
-            if (1..GEARS).contains(&self.gear) && pace >= TOP[index] {
+            if self.gear > 0 && index + 1 < spec.gearbox.ratios.len() && pace >= top {
                 power = 0.0; // rupteur : il faut passer le rapport supérieur
             }
             (power / pace).min(9_000.0)
@@ -665,7 +710,7 @@ impl Car {
             -5_000.0
         } else if self.realistic && speed > 3.0 && !self.is_shifting() {
             // Frein moteur : plus fort sur un rapport court et à haut régime
-            -(400.0 + 1_500.0 * drivetrain(speed, gear).1 / REDLINE / (1.0 + self.engaged as f32 * 0.35))
+            -(400.0 + 1_500.0 * drivetrain(self.look.model, speed, gear).1 / REDLINE / (1.0 + self.engaged as f32 * 0.35))
         } else {
             0.0
         };
@@ -1007,15 +1052,54 @@ mod tests {
         assert!((auto - first).abs() < 1.0 && sixth < first * 0.6);
         let limited = launch(1, 8.0);
         println!("rupteur en 1re: {limited}");
-        assert!((14.0..17.0).contains(&limited));
+        assert!((limited - gearbox(0).top(0)).abs() < 2.0);
     }
 
     #[test]
     fn shifting_stays_in_range_and_refuses_overrev() {
-        assert_eq!((shift(1, -1, 0.0), shift(1, 1, 10.0), shift(6, 1, 70.0)), (NEUTRAL, 2, 6));
-        assert_eq!((shift(4, -1, 45.0), shift(4, -1, 30.0)), (4, 3));
-        assert_eq!(drivetrain(20.0, 0), gear_rpm(20.0));
-        assert!(drivetrain(20.0, 5).1 < drivetrain(20.0, 2).1);
+        assert_eq!((shift(0, 1, -1, 0.0), shift(0, 1, 1, 10.0), shift(0, 5, 1, 70.0)), (NEUTRAL, 2, 5));
+        assert_eq!((shift(0, 4, -1, 48.0), shift(0, 4, -1, 30.0)), (4, 3));
+        assert_eq!(drivetrain(0, 20.0, 0), gear_rpm(0, 20.0));
+        assert!(drivetrain(0, 20.0, 5).1 < drivetrain(0, 20.0, 2).1);
+    }
+
+    #[test]
+    fn every_car_has_its_own_gearbox() {
+        for (m, spec) in SPECS.iter().enumerate() {
+            let (m, b) = (m as u8, &spec.gearbox);
+            let tops: Vec<f32> = (0..b.ratios.len()).map(|g| b.top(g) * 3.6).collect();
+            println!("{} : {} rapports, {tops:.0?} km/h", spec.name, b.count());
+            let six = ["BRZ", "R34", "Rallye"].iter().any(|n| spec.name.contains(n));
+            assert_eq!(b.count(), if six { 6 } else { 5 });
+            assert!(tops.is_sorted() && (40.0..95.0).contains(&tops[0]) && (200.0..400.0).contains(tops.last().unwrap()));
+            assert_eq!(shift(m, b.count(), 1, 60.0), b.count());
+            assert_eq!(gear_rpm(m, 150.0), (b.ratios.len() - 1, REDLINE));
+        }
+        // Un sixième rapport demandé par le réseau à une boîte qui en a cinq.
+        let mut s = sim(vec![], 1);
+        car(&mut s, 0).gear = 6;
+        run(&mut s, 1.0);
+        assert_eq!(car(&mut s, 0).engaged, 4);
+    }
+
+    #[test]
+    fn full_manual_drives_only_with_the_clutch_released() {
+        let mut s = sim(vec![], 1);
+        run(&mut s, 1.0);
+        let mut go = |gear: u8, clutch: bool, seconds: f32| {
+            let c = car(&mut s, 0);
+            (c.full, c.realistic, c.keys, c.gear, c.clutch) = (true, true, THROTTLE, gear, clutch);
+            run(&mut s, seconds);
+            let c = car(&mut s, 0);
+            assert!(!c.is_shifting());
+            (c.velocity().z, c.engaged)
+        };
+        assert!(go(1, true, 2.0).0.abs() < 0.1);
+        let (fast, _) = go(1, false, 2.0);
+        let (coast, gear) = go(2, true, 0.3);
+        println!("1re {fast:.1} m/s, débrayé {coast:.1}");
+        assert!(fast > 8.0 && coast <= fast && coast > fast - 1.0 && gear == 1); // passé aussitôt, sans pousser
+        assert!(go(2, false, 1.0).0 > coast + 2.0);
     }
 
     #[test]
@@ -1471,10 +1555,10 @@ mod tests {
 
     #[test]
     fn manual_gearbox_reaches_neutral_and_reverse() {
-        assert_eq!((shift(1, -1, 0.0), shift(NEUTRAL, -1, 0.0), shift(REVERSE, -1, 0.0)), (NEUTRAL, REVERSE, REVERSE));
-        assert_eq!((shift(REVERSE, 1, -5.0), shift(NEUTRAL, 1, 0.0), shift(NEUTRAL, 1, -5.0)), (NEUTRAL, 1, NEUTRAL));
+        assert_eq!((shift(0, 1, -1, 0.0), shift(0, NEUTRAL, -1, 0.0), shift(0, REVERSE, -1, 0.0)), (NEUTRAL, REVERSE, REVERSE));
+        assert_eq!((shift(0, REVERSE, 1, -5.0), shift(0, NEUTRAL, 1, 0.0), shift(0, NEUTRAL, 1, -5.0)), (NEUTRAL, 1, NEUTRAL));
         // Pas de marche arrière en roulant ; du point mort, le rapport adapté à la vitesse.
-        assert_eq!((shift(NEUTRAL, -1, 10.0), shift(NEUTRAL, 1, 30.0)), (NEUTRAL, 3));
+        assert_eq!((shift(0, NEUTRAL, -1, 10.0), shift(0, NEUTRAL, 1, 35.0)), (NEUTRAL, 3));
         let mut s = sim(vec![], 1);
         run(&mut s, 1.0);
         let mut go = |gear: u8, keys: u8, seconds: f32| {
@@ -1636,8 +1720,8 @@ mod tests {
     #[test]
     fn gravel_slows_more_than_asphalt() {
         assert!(Surface::Gravel.tyre().0 < Surface::Asphalt.tyre().0 && Surface::Gravel.tyre().1 > 0.0);
-        let (gear, rpm) = gear_rpm(0.0);
+        let (gear, rpm) = gear_rpm(0, 0.0);
         assert_eq!((gear, rpm), (0, 950.0));
-        assert!(gear_rpm(100.0) == (5, REDLINE) && gear_rpm(-5.0).1 > 950.0);
+        assert!(gear_rpm(0, 100.0) == (4, REDLINE) && gear_rpm(0, -5.0).1 > 950.0);
     }
 }

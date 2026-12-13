@@ -1,7 +1,7 @@
 //! Menu principal et garage, dessinés par-dessus la voiture exposée en 3D.
 
 use crate::audio::{Audio, Sound, VOLUMES};
-use crate::controls::{Controls, ACTIONS};
+use crate::controls::{Controls, ACTIONS, GEARBOXES};
 use crate::hud::{Prefs, COMPOUNDS, GAUGES, VIEWS};
 use crate::lamps;
 use crate::net;
@@ -157,7 +157,7 @@ impl App {
             *v = (*v as i32 + step).clamp(0, 10) as u8;
             self.audio.preview(row);
         } else if row == GEARBOX {
-            self.controls.manual = !self.controls.manual;
+            self.controls.gearbox = (self.controls.gearbox as i32 + step).rem_euclid(GEARBOXES.len() as i32) as u8;
             self.audio.play(Sound::Shift, 0.5);
         } else if (PHYSICS..=MIRROR).contains(&row) {
             let cycle = |v: &mut u8, n: usize| *v = (*v as i32 + step).rem_euclid(n as i32) as u8;
@@ -389,7 +389,7 @@ impl Options {
             let mut l: Vec<_> = VOLUMES.iter().zip(&app.audio.volumes).map(volume).collect();
             l.extend([
                 ("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())),
-                ("Boîte de vitesses".into(), Some(if app.controls.manual { "Manuelle" } else { "Automatique" }.into())),
+                ("Boîte de vitesses".into(), Some(GEARBOXES[app.controls.gearbox as usize].into())),
                 ("Physique".into(), Some(if app.prefs.realistic { "Réaliste" } else { "Classique" }.into())),
                 ("Aide au redressement".into(), Some(if app.prefs.realistic { format!("{} %", app.prefs.assist * 10) } else { "Sans effet".into() })),
                 ("Gomme des pneus".into(), Some(app.prefs.compound().map_or("Personnalisée", |c| COMPOUNDS[c].0).into())),
@@ -606,7 +606,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 stat(ui, 563.0, "Adhérence", &format!("{:.0} %", spec.grip * 100.0), spec.grip / 1.12);
                 let breath = if spec.boost > 0.0 { format!("{:.1} bar", spec.boost).replace('.', ",") } else { "Atmosphérique".into() };
                 stat(ui, 629.0, "Turbo", &breath, spec.boost / 1.5);
-                stat(ui, 596.0, "Transmission", &format!("{drive}, {}", spec.diff.name()), if spec.front > 0.0 && spec.front < 1.0 { 1.0 } else { 0.5 });
+                stat(ui, 596.0, "Transmission", &format!("{drive} {} vitesses, {}", spec.gearbox.count(), spec.diff.name()), if spec.front > 0.0 && spec.front < 1.0 { 1.0 } else { 0.5 });
             }
             Page::Main | Page::Settings => {}
         }
@@ -743,7 +743,7 @@ mod tests {
         assert_eq!(parse_settings("99 x -1"), ([10; 4], false, Controls::default()));
         assert_eq!(parse_settings(""), ([10; 4], false, Controls::default()));
         let mut manual = Controls::default();
-        manual.manual = true;
+        manual.gearbox = 1;
         assert_eq!(parse_settings(&format!("7 0 10 3 0 {}", manual.save())), ([7, 0, 10, 3], false, manual));
     }
 
