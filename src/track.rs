@@ -2,8 +2,9 @@
 //! Les fichiers de Magny-Cours viennent de tools/build_track.py (OpenStreetMap et IGN).
 
 use crate::physics::Obb;
-use macroquad::math::{vec3, Mat3, Vec3};
+use macroquad::math::{ivec2, vec3, IVec2, Mat3, Vec3};
 use macroquad::texture::Image;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
@@ -11,13 +12,17 @@ pub static TRACK: LazyLock<Track> = LazyLock::new(Track::load);
 pub static TOUGE: LazyLock<Track> = LazyLock::new(crate::touge::build);
 pub static SPA: LazyLock<Track> = LazyLock::new(crate::circuit::spa);
 pub static MONTREAL: LazyLock<Track> = LazyLock::new(crate::circuit::montreal);
+pub static NORDSCHLEIFE: LazyLock<Track> = LazyLock::new(crate::circuit::nordschleife);
+pub static AUTOBAHN: LazyLock<Track> = LazyLock::new(crate::circuit::autobahn);
 
 /// Nom et description de chaque circuit ; l'indice circule sur le réseau.
-pub const MAPS: [(&str, &str); 4] = [
+pub const MAPS: [(&str, &str); 6] = [
     ("Magny-Cours", "Circuit de Nevers Magny-Cours"),
     ("Mont Haruna", "Route 33 du mont Haruna, Japon"),
     ("Spa-Francorchamps", "Circuit de Spa-Francorchamps, Belgique"),
     ("Montréal 1988", "Circuit Gilles-Villeneuve, tracé de 1988"),
+    ("Nordschleife", "Nürburgring Nordschleife, Allemagne"),
+    ("Autobahn A 5", "Autobahn A 5, Darmstadt - Francfort"),
 ];
 
 pub fn get(map: u8) -> &'static Track {
@@ -25,7 +30,9 @@ pub fn get(map: u8) -> &'static Track {
         0 => &TRACK,
         1 => &TOUGE,
         2 => &SPA,
-        _ => &MONTREAL,
+        3 => &MONTREAL,
+        4 => &NORDSCHLEIFE,
+        _ => &AUTOBAHN,
     }
 }
 
@@ -64,16 +71,44 @@ impl Surface {
     }
 }
 
+/// Côté d'une tuile des cartes de surface, et nombre de tuiles par rangée de l'image.
+pub const TILE: usize = 64;
+pub const COLUMNS: usize = 64;
+/// Côté, en mailles, des blocs de relief qui peuvent être dessinés d'un seul tenant.
+pub const BLOCK: usize = 8;
+/// Maille de rangement des obstacles.
+const BIN: f32 = 32.0;
+
+/// Cartes de surface découpées : seules les tuiles proches de la piste existent, les autres renvoient à la tuile 0.
+pub struct Tiles {
+    pub size: (usize, usize),
+    pub index: Vec<u16>,
+}
+
+impl Tiles {
+    /// Rang du pixel (x, z) du circuit dans l'image des tuiles.
+    pub fn pixel(&self, x: usize, z: usize) -> usize {
+        let tile = self.index[z / TILE * self.size.0 + x / TILE] as usize;
+        (tile / COLUMNS * TILE + z % TILE) * COLUMNS * TILE + tile % COLUMNS * TILE + x % TILE
+    }
+}
+
 #[derive(Default)]
 pub struct Track {
     /// Nombre de points du relief en x et en z ; 0 = sol plat infini (tests).
     pub size: (usize, usize),
     pub cell: f32,
     pub heights: Vec<f32>,
+    /// Blocs de relief plats, loin de la piste ; vide, tout est dessiné finement.
+    pub coarse: Vec<bool>,
     /// Cartes RGBA de 1 m par pixel, lues aussi par le shader du terrain.
     pub surface: Vec<u8>,
     pub kerb: Vec<u8>,
+    /// Découpage des deux cartes ; absent, elles couvrent tout le terrain.
+    pub tiles: Option<Tiles>,
     pub boxes: Vec<Obb>,
+    /// Obstacles à portée de chaque maille du sol ; vide, on les parcourt tous.
+    pub bins: HashMap<IVec2, Vec<u32>>,
     /// Places de départ : position au sol et cap.
     pub grid: Vec<(Vec3, f32)>,
     /// Abscisse de la ligne de départ, en mètres.
@@ -84,6 +119,10 @@ pub struct Track {
     pub outline: Vec<Vec3>,
     /// Route de montagne ouverte, et non circuit fermé.
     pub mountain: bool,
+    /// Autoroute : marquage des voies au lieu de celui d'un circuit.
+    pub motorway: bool,
+    /// Écart des places de la grille à l'axe de la piste.
+    pub lane: f32,
     pub decor: Option<crate::touge::Decor>,
 }
 
@@ -113,6 +152,7 @@ impl Track {
             boxes,
             grid,
             start,
+            lane: 3.2,
             ..Default::default()
         };
         track.outline = track.centerline().into_iter().step_by(8).collect();
@@ -121,7 +161,30 @@ impl Track {
 
     /// Points du tracé à dessiner sur la mini-carte, et espacement à garder entre eux.
     pub fn path(&self) -> (&[Vec3], usize) {
-        if self.line.is_empty() { (&self.outline, 1) } else { (&self.line, 8) }
+        if self.line.is_empty() { (&self.outline, 1) } else { (&self.line, (self.line.len() / 700).max(8)) }
+    }
+
+    /// Range les obstacles par maille, marge d'une voiture comprise.
+    pub fn sort_boxes(&mut self) {
+        for (k, b) in self.boxes.iter().enumerate() {
+            let r = b.half[0].max(b.half[1]).max(b.half[2]) + 8.0;
+            let cell = |v: f32| (v / BIN).floor() as i32;
+            for x in cell(b.center.x - r)..=cell(b.center.x + r) {
+                for z in cell(b.center.z - r)..=cell(b.center.z + r) {
+                    self.bins.entry(ivec2(x, z)).or_default().push(k as u32);
+                }
+            }
+        }
+    }
+
+    /// Obstacles qui peuvent toucher une voiture centrée en `at`.
+    pub fn near(&self, at: Vec3) -> Vec<Obb> {
+        let close = |b: &&Obb| (b.center - at).length() < b.half[0].max(b.half[1]).max(b.half[2]) + 8.0;
+        if self.bins.is_empty() {
+            return self.boxes.iter().filter(close).copied().collect();
+        }
+        let cell = ivec2((at.x / BIN).floor() as i32, (at.z / BIN).floor() as i32);
+        self.bins.get(&cell).into_iter().flatten().map(|k| &self.boxes[*k as usize]).filter(close).copied().collect()
     }
 
     /// Au col et sur les circuits calculés, une voiture sortie de la route ne peut pas toujours remonter : où la reposer, et dans quel sens.
@@ -186,7 +249,8 @@ impl Track {
             return if self.size.0 == 0 { Surface::Asphalt } else { Surface::Grass };
         }
         // Cartes de 1 m par pixel ; encodage décrit dans build_track.py
-        let i = ((z + hz) as usize * (hx * 2.0) as usize + (x + hx) as usize) * 4;
+        let (px, pz) = ((x + hx) as usize, (z + hz) as usize);
+        let i = 4 * self.tiles.as_ref().map_or(pz * (hx * 2.0) as usize + px, |t| t.pixel(px, pz));
         let s = &self.surface[i..i + 4];
         let track = (s[0] as f32 * 256.0 + s[1] as f32) / 65535.0 * 128.0 - 64.0;
         if track < 0.0 {

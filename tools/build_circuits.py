@@ -1,6 +1,6 @@
-"""Construit assets/spa.bin et assets/montreal.bin, lus par src/circuit.rs.
-Tracés, bâtiments, forêts et eau : OpenStreetMap (ODbL). Relief de Spa : EU-DEM 25 m (Copernicus), via opentopodata.org.
-Usage : uv run --with numpy,pillow,scipy python tools/build_circuits.py [spa|montreal]
+"""Construit assets/<circuit>.bin et textures/signs.png, lus par src/circuit.rs.
+Tracés, bâtiments, forêts et eau : OpenStreetMap (ODbL). Relief : EU-DEM 25 m (Copernicus), via opentopodata.org.
+Usage : uv run --with numpy,pillow,scipy python tools/build_circuits.py [spa|montreal|nordschleife|autobahn]
 Données gardées dans tools/data/circuits/. Repère du jeu : x = est, y = haut, z = sud, en mètres."""
 import json
 import math
@@ -13,14 +13,12 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import gaussian_filter, gaussian_filter1d, zoom
 
 ROOT = Path(__file__).parent.parent
 DATA = ROOT / "tools/data/circuits"
 AGENT = "osm-track-builder/1.0"
-STEP = 5  # maille du relief enregistré
-COARSE = 40  # maille des altitudes demandées
 MARGIN = 140
 OPEN, FOREST, WATER = 0, 1, 2
 
@@ -42,9 +40,19 @@ def osm(name, box):
     path = DATA / f"{name}_osm.json"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        kinds = ['way["highway"="raceway"]', 'way["building"]', 'way["landuse"="forest"]', 'way["natural"~"wood|water"]',
+        kinds = ['way["highway"="raceway"]', 'way["highway"="motorway"]["ref"="A 5"]', 'way["building"]', 'way["landuse"="forest"]', 'way["natural"~"wood|water"]',
                  'relation["landuse"="forest"]', 'relation["natural"="wood"]', 'nwr["place"~"island|islet"]']
         q = "[out:json][timeout:120];(" + "".join(f"{k}({box});" for k in kinds) + ");out geom;"
+        path.write_bytes(ask("https://overpass-api.de/api/interpreter", urllib.parse.urlencode({"data": q}).encode()))
+    return json.loads(path.read_text(encoding="utf8"))["elements"]
+
+
+def bridges(name, box):
+    """Ponts routiers et passerelles, pour ceux qui enjambent la piste."""
+    path = DATA / f"{name}_ponts.json"
+    if not path.exists():
+        kinds = "primary|secondary|tertiary|unclassified|residential|service|track|footway|cycleway|path|trunk"
+        q = f'[out:json][timeout:120];way["highway"~"^({kinds})$"]["bridge"]({box});out geom;'
         path.write_bytes(ask("https://overpass-api.de/api/interpreter", urllib.parse.urlencode({"data": q}).encode()))
     return json.loads(path.read_text(encoding="utf8"))["elements"]
 
@@ -64,12 +72,13 @@ def altitudes(name, points):
 
 class Frame:
     """Projection locale, centrée sur le circuit."""
-    def __init__(self, geo):
+    def __init__(self, geo, step, margin=MARGIN):
+        self.step = step
         g = np.array(geo)
         self.lat, self.lon = g.mean(0)
         self.kx, self.ky = 111320 * math.cos(math.radians(self.lat)), 111200
         p = self.xz(geo)
-        lo, hi = p.min(0) - MARGIN, p.max(0) + MARGIN
+        lo, hi = p.min(0) - margin, p.max(0) + margin
         self.w, self.h = (int(math.ceil(v / 80) * 80) for v in hi - lo)
         c = (lo + hi) / 2
         self.lon += c[0] / self.kx
@@ -87,7 +96,7 @@ class Frame:
         out = np.zeros((size[1], size[0]), bool)
         for r in rings:
             im = Image.new("1", size)
-            pts = [((x + self.w / 2) / STEP, (z + self.h / 2) / STEP) for x, z in r]
+            pts = [((x + self.w / 2) / self.step, (z + self.h / 2) / self.step) for x, z in r]
             if len(pts) > 2:
                 ImageDraw.Draw(im).polygon(pts, fill=1)
                 out ^= np.array(im)
@@ -189,6 +198,73 @@ def spa(elements):
     return out[:-1], roads
 
 
+def follow(ways, first, stop=None):
+    """Chaîne des voies à sens unique à partir de `first`."""
+    starts = {}
+    for e in ways:
+        starts.setdefault(geom(e)[0], []).append(e)
+    chain = [first]
+    while True:
+        at = geom(chain[-1])[-1]
+        options = [e for e in starts.get(at, []) if e not in chain]
+        if not options or (stop and stop(at)):
+            return chain
+        chain.append(max(options, key=lambda e: len(geom(e))))
+
+
+def nordschleife(elements):
+    """Boucle complète de 20,8 km par la ligne droite T13, sans le circuit de Grand Prix."""
+    motor = [e for e in elements if e["tags"].get("highway") == "raceway" and e["tags"].get("sport") == "motor"]
+    ring = [e for e in motor if e["tags"].get("access") == "private"]
+    chain = follow(ring, next(e for e in ring if e["tags"].get("name") == "T13"))
+    assert geom(chain[-1])[-1] == geom(chain[0])[0], "boucle ouverte"
+    sections = [(geom(e), e["tags"].get("name"), float(e["tags"].get("width", 9))) for e in chain]
+    used = {e["id"] for e in chain}
+    roads = [(geom(e), 5.0) for e in motor if e["id"] not in used and "allycross" not in e["tags"].get("name", "")]
+    return [p for g, _, _ in sections for p in g[:-1]], roads, sections
+
+
+# Autobahn A 5 entre Weiterstadt et Langen, sans limitation : quatre voies par sens
+A5 = (49.9135, 49.9975)
+LANES, MEDIAN = 9.25, 4.0
+
+
+def autobahn(elements):
+    ways = [e for e in elements if e["tags"].get("highway") == "motorway" and e["tags"].get("ref") == "A 5"]
+    north = [e for e in ways if geom(e)[-1][0] > geom(e)[0][0]]
+    first = min(north, key=lambda e: geom(e)[0][0])
+    up = [p for e in follow(north, first) for p in geom(e)[:-1]]
+    south = [e for e in ways if e not in north]
+    down = [p for e in follow(south, max(south, key=lambda e: geom(e)[0][0])) for p in geom(e)[:-1]]
+    lats = np.linspace(*A5, 400)
+    up, down = np.array(up), np.array(down)[::-1]
+    middle = (np.interp(lats, up[:, 0], up[:, 1]) + np.interp(lats, down[:, 0], down[:, 1])) / 2
+    return list(zip(lats, middle)), []
+
+
+def carriageways(mid):
+    """Boucle à partir de l'axe du terre-plein : chaussée est vers le nord, demi-tour, chaussée ouest vers le sud.
+    Les deux boucles de retournement n'existent pas en vrai."""
+    mid = smooth(resample(mid, 1, False), 40, False)
+    off = LANES + MEDIAN / 2
+    def side(p, d):
+        t = np.gradient(p, axis=0)
+        t /= np.linalg.norm(t, axis=1)[:, None]
+        return p + np.stack([-t[:, 1], t[:, 0]], 1) * d, t
+    def loop(end, t):
+        # Écart progressif à droite, puis grand demi-cercle à gauche
+        right, radius, run = np.array([-t[1], t[0]]), 55.0, 150.0
+        a = np.linspace(0, 1, 60)
+        flare = off + (radius - off) * (1 - np.cos(a * math.pi)) / 2
+        out = [end + t * run * k + right * f for k, f in zip(a, flare)]
+        arc = [end + t * (run + radius * math.sin(b)) + right * radius * math.cos(b) for b in np.linspace(0, math.pi, 60)]
+        back = [end + t * run * k - right * f for k, f in zip(a[::-1], flare[::-1])]
+        return np.array(out + arc[1:-1] + back)
+    east, t = side(mid, off)
+    west, _ = side(mid, -off)
+    return np.vstack([east[:-1], loop(mid[-1], t[-1]), west[::-1][1:-1], loop(mid[0], -t[0])[:-1]])
+
+
 def montreal(elements):
     ring = max((e for e in elements if e["tags"].get("highway") == "raceway"), key=lambda e: len(e["geometry"]))
     roads = [(geom(e), 5.0) for e in elements if e["tags"].get("highway") == "raceway" and e is not ring]
@@ -235,29 +311,171 @@ def start_before_turn(p, gap):
     return (k - gap) % len(p)
 
 
+class Signs:
+    """Panneaux dessinés dans une seule texture, et leur place le long de la piste."""
+    W, H = 2048, 2048
+
+    def __init__(self):
+        self.image = Image.new("RGB", (self.W, self.H), (120, 120, 120))
+        self.d = ImageDraw.Draw(self.image)
+        self.x = self.y = self.row = 0
+        self.cells, self.placed = {}, []
+        self.font = lambda size: ImageFont.truetype(str(next((ROOT / "assets/fonts").glob("*Bold*.ttf"))), size)
+
+    def cell(self, key, w, h, paint):
+        if key not in self.cells:
+            if self.x + w > self.W:
+                self.x, self.y, self.row = 0, self.y + self.row, 0
+            assert self.y + h <= self.H, "texture des panneaux pleine"
+            tile = Image.new("RGB", (w, h))
+            paint(ImageDraw.Draw(tile), w, h)
+            self.image.paste(tile, (self.x, self.y))
+            self.cells[key] = (self.x / self.W, self.y / self.H, (self.x + w) / self.W, (self.y + h) / self.H)
+            self.x += w
+            self.row = max(self.row, h)
+        return self.cells[key]
+
+    def put(self, s, side, cell, width, height, foot, out=.9):
+        """`side` : 1 à gauche, -1 à droite, 0 au-dessus de la chaussée ; `foot` : hauteur du bas du panneau."""
+        self.placed.append((float(s), side, *cell, width, height, foot, out))
+
+    def name(self, s, text, side):
+        def paint(d, w, h):
+            d.rectangle((0, 0, w, h), fill=(236, 236, 232))
+            d.rectangle((6, 6, w - 7, h - 7), outline=(170, 20, 20), width=6)
+            size = 68
+            while d.textlength(text, self.font(size)) > w - 40:
+                size -= 2
+            d.text((w / 2, h / 2), text, (20, 20, 22), self.font(size), "mm")
+        self.put(s, side, self.cell(text, 408, 91, paint), 3.6, .8, 1.5)
+
+    BLUE = (12, 62, 140)
+
+    def board(self, key, rows, arrow=False):
+        def paint(d, w, h):
+            d.rectangle((0, 0, w, h), fill=(240, 240, 240))
+            d.rounded_rectangle((6, 6, w - 7, h - 7), 18, fill=self.BLUE)
+            for k, (left, right) in enumerate(rows):
+                y = h * (k + .5) / len(rows)
+                size = int(min(78, h / len(rows) * .8))
+                if left == "A 5":
+                    d.rounded_rectangle((34, y - 36, 154, y + 36), 14, fill=(240, 240, 240))
+                    d.rounded_rectangle((39, y - 31, 149, y + 31), 10, fill=self.BLUE)
+                    d.text((94, y), left, "white", self.font(50), "mm")
+                else:
+                    d.text((34, y), left, "white", self.font(size), "lm")
+                d.text((w - 34, y), right, "white", self.font(size), "rm")
+        return self.cell(key, 640, 300, paint)
+
+    def round(self, key):
+        def paint(d, w, h):
+            d.rectangle((0, 0, w, h), fill=(205, 208, 210))
+            free = key == "libre"
+            d.ellipse((8, 8, w - 9, h - 9), fill=(30, 30, 30) if free else (190, 15, 20))
+            d.ellipse((13, 13, w - 14, h - 14) if free else (34, 34, w - 35, h - 35), fill=(245, 245, 245))
+            if free:
+                for k in range(-2, 3):
+                    d.line((w * .2 + k * 11, h * .8 + k * 11, w * .8 + k * 11, h * .2 + k * 11), fill=(40, 40, 40), width=5)
+            else:
+                d.text((w / 2, h / 2), key, (15, 15, 15), self.font(120), "mm")
+        return self.cell(key, 224, 224, paint)
+
+
+signs = None
+
+
+def spans(line, half, ways, frame):
+    """Ponts au-dessus de la piste : point de passage, direction, demi-largeur, abscisse."""
+    out = []
+    for e in ways:
+        t = e["tags"]
+        p = resample(frame.xz(geom(e)), 1, False)
+        d = np.linalg.norm(line[:, None, ::1] - p[None, ::4], axis=2) if len(p) < 400 else None
+        if d is None or d.min() > 4 or int(t.get("layer", "1").split(";")[0]) < 1:
+            continue
+        i, k = np.unravel_index(np.argmin(d), d.shape)
+        v = p[-1] - p[0]
+        yaw = math.atan2(v[0], v[1])
+        cross = line[(i + 2) % len(line)] - line[i - 2]
+        angle = abs(math.sin(yaw - math.atan2(cross[0], cross[1])))
+        if angle < .5:
+            continue
+        wide = 1.8 if t["highway"] in ("footway", "path", "cycleway", "track") else 4.5
+        if all(math.hypot(line[i][0] - b[0], line[i][1] - b[1]) > 45 for b in out):
+            out.append((*line[i], yaw, wide, float(i)))
+    return out
+
+
+BOXES = dict(spa="50.418,5.948,50.454,5.990", montreal="45.492,-73.540,45.518,-73.514",
+             nordschleife="50.320,6.910,50.392,7.020", autobahn="49.905,8.580,50.006,8.630")
+
+
 def build(name):
-    boxes = dict(spa="50.418,5.948,50.454,5.990", montreal="45.492,-73.540,45.518,-73.514")
-    elements = osm(name, boxes[name])
-    geo, roads = dict(spa=spa, montreal=montreal)[name](elements)
-    frame = Frame(geo)
-    line = smooth(resample(frame.xz(geo)), 5)
-    line = resample(line)
-    if name == "montreal":
-        # Le tracé OSM commence sur la ligne droite des stands : on part de là pour chercher l'épingle
-        line = smooth(montreal_1988(line), 3)
+    elements = osm(name, BOXES[name])
+    big = name in ("nordschleife", "autobahn")
+    STEP, COARSE = (10, 60 if name == "nordschleife" else 90) if big else (5, 40)  # mailles du relief enregistré et demandé
+    geo, roads, *sections = dict(spa=spa, montreal=montreal, nordschleife=nordschleife, autobahn=autobahn)[name](elements)
+    frame = Frame(geo, STEP, 380 if name == "autobahn" else MARGIN)  # place pour les demi-tours
+    if name == "autobahn":
+        line = smooth(resample(carriageways(frame.xz(geo))), 6)
         line = resample(line)
-        anchor = frame.xz([(45.5015, -73.5232)])[0]
-        gap = 260
+        line = np.roll(line, -500, 0)
     else:
-        anchor = frame.xz([(50.4440, 5.96525)])[0]
-        gap = 250
-    k = int(np.argmin(np.linalg.norm(line - anchor, axis=1)))
-    line = np.roll(line, -k, 0)
-    s = start_before_turn(line, gap)
-    line = np.roll(line, 150 - s, 0)  # la grille (8 cases) tient avant l'abscisse 150
+        line = resample(smooth(resample(frame.xz(geo)), 4 if big else 5))
+        if name == "montreal":
+            # Le tracé OSM commence sur la ligne droite des stands : on part de là pour chercher l'épingle
+            line = resample(smooth(montreal_1988(line), 3))
+        place, gap = dict(spa=((50.4440, 5.96525), 250), montreal=((45.5015, -73.5232), 260), nordschleife=(geo[0], 350))[name]
+        anchor = frame.xz([place])[0]
+        line = np.roll(line, -int(np.argmin(np.linalg.norm(line - anchor, axis=1))), 0)
+        s = start_before_turn(line, gap)
+        line = np.roll(line, 150 - s, 0)  # la grille (8 cases) tient avant l'abscisse 150
     n = len(line)
     print(f"{name} : {n} m, étendue {frame.w} x {frame.h} m, rayon mini {1 / np.abs(curvature(line, 3)).max():.0f} m")
-    assert n < 8192
+    assert n < 32768
+
+    half = np.full(n, dict(spa=6.0, montreal=5.5, nordschleife=4.5, autobahn=LANES)[name])
+    bank = np.zeros(n)
+    if sections:
+        seen = set()
+        for g, title, width in sections[0]:
+            q = frame.xz(g)
+            at = [int(np.argmin(np.linalg.norm(line - p, axis=1))) for p in (q[0], q[-1])]
+            part = np.arange(at[0], at[1] + (n if at[1] < at[0] else 0)) % n
+            half[part] = np.clip(width, 7.6, 11) / 2
+            if title and "Karussell" in title:
+                # Le bitume penché n'occupe que le virage serré
+                c = curvature(line, 6)
+                bank[part] = np.where(np.abs(c[part]) > .014, np.sign(c[part]), 0)
+                print(f"  {title} : {np.sum(bank[part] != 0)} m penchés, de {at[0]} à {at[1]} m")
+            if title and title not in seen:
+                seen.add(title)
+                signs.name(at[0] % n, title, -1 if len(seen) % 2 else 1)
+        half = gaussian_filter1d(half, 12, mode="wrap")
+        bank = gaussian_filter1d(bank, 7, mode="wrap")
+    if name == "autobahn":
+        c = np.abs(curvature(line, 6))
+        tight = np.flatnonzero(c > .012)
+        turns = [tight[0]] + [int(b) for a, b in zip(tight, tight[1:]) if b - a > 2000]
+        print("  demi-tours aux abscisses", turns)
+        # Arrivée vers le nord, puis vers le sud
+        for turn, goals in zip(turns, ([("Frankfurt", "22 km"), ("Flughafen", "12 km"), ("Kassel", "210 km")],
+                                       [("Darmstadt", "6 km"), ("Heidelberg", "58 km"), ("Basel", "315 km")])):
+            for back, text in ((1500, "1500 m"), (1000, "1000 m"), (500, "500 m")):
+                signs.put(turn - back, 0, signs.board("boucle" + text, [("Wendeschleife", ""), ("", text)]), 7.0, 3.2, 5.6)
+            for back, key in ((800, "120"), (450, "80"), (220, "60")):
+                for side in (1, -1):
+                    signs.put(turn - back, side, signs.round(key), 1.3, 1.3, 2.2, .5)
+            for back in (8300, 5600, 3000):
+                signs.put(turn - back, -1, signs.board(goals[0][0], [("A 5", "")] + goals), 6.4, 3.0, 2.4, 4.5)
+            for back in (8650, 4300):
+                signs.put(turn - back, 0, signs.board("voie" + goals[0][0], [("A 5", goals[0][0])]), 7.0, 3.2, 5.6)
+            for side in (1, -1):
+                signs.put(turn - 8800, side, signs.round("libre"), 1.3, 1.3, 2.2, .5)
+    over = spans(line, half, bridges(name, BOXES[name]), frame) if big else []
+    placed = [(s % n, *rest) for s, *rest in signs.placed]
+    signs.placed = []
+    print(f"  {len(over)} ponts au-dessus de la piste, {len(placed)} panneaux")
 
     size = (frame.w // STEP + 1, frame.h // STEP + 1)
     cover = np.zeros((size[1], size[0]), np.uint8)
@@ -266,11 +484,11 @@ def build(name):
         t = e["tags"]
         if t.get("landuse") == "forest" or t.get("natural") == "wood":
             cover[frame.mask(local(e), size)] = FOREST
-    if name == "spa":
+    if name != "montreal":
         nx, nz = frame.w // COARSE + 1, frame.h // COARSE + 1
         pts = [frame.geo(-frame.w / 2 + i * COARSE, -frame.h / 2 + j * COARSE) for j in range(nz) for i in range(nx)]
-        alt = np.array(altitudes(name, pts), float).reshape(nz, nx)
-        heights = gaussian_filter(zoom(alt, ((size[1]) / nz, (size[0]) / nx), order=3, grid_mode=False, mode="nearest"), 4)
+        alt = np.array(altitudes(name if name == "spa" else f"{name}_{frame.w}x{frame.h}", pts), float).reshape(nz, nx)
+        heights = gaussian_filter(zoom(alt, ((size[1]) / nz, (size[0]) / nx), order=3, grid_mode=False, mode="nearest"), 20 / STEP)
         heights -= heights.min()
     else:
         land = np.zeros_like(cover, bool)
@@ -301,12 +519,14 @@ def build(name):
                 houses.append(b)
     print(f"  {len(houses)} bâtiments, {sum(b[0] > 0 for b in houses)} tribunes, {len(roads)} voies annexes")
     with open(ROOT / f"assets/{name}.bin", "wb") as f:
-        f.write(struct.pack("<7I", frame.w, frame.h, STEP, n, 150, len(roads), len(houses)))
-        f.write(line.astype("<f4").tobytes())
+        f.write(struct.pack("<9I", frame.w, frame.h, STEP, n, 150, len(roads), len(houses), len(over), len(placed)))
+        for v in (line, half, bank):
+            f.write(v.astype("<f4").tobytes())
         for pts, half in roads:
             q = resample(frame.xz(pts), 3, False)
             f.write(struct.pack("<If", len(q), half) + q.astype("<f4").tobytes())
         f.write(np.array(houses, "<f4").reshape(-1, 7).tobytes())
+        f.write(np.array(over, "<f4").tobytes() + np.array(placed, "<f4").tobytes())
         f.write(np.round(heights * 100).astype("<u2").tobytes())
         f.write(cover.tobytes())
     im = Image.fromarray(np.take(np.array([[190, 200, 160], [70, 110, 60], [70, 110, 170]], np.uint8), cover, 0)).resize((frame.w, frame.h), 0)
@@ -322,5 +542,8 @@ def build(name):
     im.save(DATA / f"{name}_plan.png")
 
 
-for which in sys.argv[1:] or ("spa", "montreal"):
+signs = Signs()
+for which in sys.argv[1:] or BOXES:
     build(which)
+if len(sys.argv) == 1:  # les panneaux de tous les circuits partagent une texture
+    signs.image.crop((0, 0, signs.W, signs.H)).save(ROOT / "assets/textures/signs.png", optimize=True)

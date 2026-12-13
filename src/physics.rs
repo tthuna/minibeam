@@ -174,6 +174,9 @@ struct Beam {
 }
 
 pub struct Car {
+    /// Repère local de la voiture, en mètres entiers : loin du centre du monde, les positions absolues
+    /// n'ont plus assez de décimales pour la simulation. `pos` et `wheels` en partent.
+    base: Vec3,
     pos: [Vec3; NODES],
     vel: [Vec3; NODES],
     force: [Vec3; NODES],
@@ -253,7 +256,10 @@ impl Car {
             }
         }
         let rot = Quat::from_rotation_y(yaw);
+        let base = home(origin);
+        let origin = origin - base;
         Car {
+            base,
             pos: local.map(|p| origin + rot * p),
             vel: [Vec3::ZERO; NODES],
             force: [Vec3::ZERO; NODES],
@@ -271,7 +277,29 @@ impl Car {
     }
 
     pub fn points(&self) -> [Vec3; POINTS] {
-        std::array::from_fn(|i| if i < NODES { self.pos[i] } else { self.wheels[i - NODES] })
+        std::array::from_fn(|i| self.base + if i < NODES { self.pos[i] } else { self.wheels[i - NODES] })
+    }
+
+    /// Centre de la voiture dans le monde.
+    pub fn center(&self) -> Vec3 {
+        self.base + center(&self.pos)
+    }
+
+    /// Change de repère local quand la voiture s'éloigne du sien.
+    fn rebase(&mut self) {
+        if self.pos[0].x.abs().max(self.pos[0].z.abs()) > 700.0 {
+            let base = home(self.base + self.pos[0]);
+            let shift = self.base - base;
+            self.base = base;
+            self.pos.iter_mut().chain(&mut self.wheels).for_each(|p| *p += shift);
+        }
+    }
+
+    /// Obstacles proches, dans le repère local.
+    fn around(&self, track: &Track) -> Vec<Obb> {
+        let mut near = track.near(self.center());
+        near.iter_mut().for_each(|b| b.center -= self.base);
+        near
     }
 
     fn velocity(&self) -> Vec3 {
@@ -364,10 +392,11 @@ impl Car {
             let (fwd, up) = wheel_frame(&self.pos, i, self.steer);
             let origin = self.pos[hub] + up * SUSPENSION_TOP;
 
-            let (h, n) = track.ground(origin.x, origin.z);
-            let surface = track.surface(origin.x, origin.z);
+            let (x, z) = (origin.x + self.base.x, origin.z + self.base.z);
+            let (h, n) = track.ground(x, z);
+            let surface = track.surface(x, z);
             // Vibreur : bosses de 2 cm tous les 60 cm
-            let bump = if surface == Surface::Kerb { 0.01 + 0.01 * ((origin.x + origin.z) * 10.5).sin() } else { 0.0 };
+            let bump = if surface == Surface::Kerb { 0.01 + 0.01 * ((x + z) * 10.5).sin() } else { 0.0 };
             let facing = up.dot(n);
             let mut hit = (facing > 0.1).then(|| ((origin.y - h - bump) * n.y / facing, n));
             for b in near {
@@ -437,7 +466,7 @@ impl Car {
             self.vel[i] += accel * DT;
             self.pos[i] += self.vel[i] * DT;
             self.force[i] = Vec3::ZERO;
-            let (h, n) = track.ground(self.pos[i].x, self.pos[i].z);
+            let (h, n) = track.ground(self.pos[i].x + self.base.x, self.pos[i].z + self.base.z);
             if self.pos[i].y < h {
                 self.contact(i, n, (h - self.pos[i].y) * n.y);
             }
@@ -461,6 +490,11 @@ impl Car {
     }
 }
 
+/// Origine du repère local qui convient à une voiture en `p` : le monde lui-même près du centre.
+fn home(p: Vec3) -> Vec3 {
+    vec3((p.x / 1024.0).round() * 1024.0, 0.0, (p.z / 1024.0).round() * 1024.0)
+}
+
 pub fn center(p: &[Vec3]) -> Vec3 {
     p[..NODES].iter().copied().sum::<Vec3>() / NODES as f32
 }
@@ -481,11 +515,12 @@ pub fn wheel_frame(p: &[Vec3], wheel: usize, steer: f32) -> (Vec3, Vec3) {
 
 /// Nœuds de `a` dans les cellules de `b`, avec réaction égale et opposée.
 fn collide(a: &mut Car, b: &mut Car) {
+    let shift = a.base - b.base;
     for c in 0..6 {
         let cell = b.cell(c);
         let nodes = cell_nodes(c);
         for i in 0..NODES {
-            let Some((n, depth)) = cell.penetration(a.pos[i]) else { continue };
+            let Some((n, depth)) = cell.penetration(a.pos[i] + shift) else { continue };
             let rel = a.vel[i] - nodes.iter().map(|&k| b.vel[k]).sum::<Vec3>() / 8.0;
             let vn = rel.dot(n);
             let push = depth * 800_000.0 + (-vn).max(0.0) * 6_000.0;
@@ -504,21 +539,20 @@ pub struct Sim {
     pub cars: Vec<Option<Car>>,
 }
 
-/// Obstacles à portée d'une voiture pendant un tick.
-fn near(track: &Track, at: Vec3) -> Vec<Obb> {
-    let close = |b: &&Obb| (b.center - at).length() < b.half[0].max(b.half[1]).max(b.half[2]) + 8.0;
-    track.boxes.iter().filter(close).copied().collect()
-}
-
 impl Sim {
     /// Pose une voiture neuve ; la remonte tant qu'elle chevauche un obstacle.
     fn spawn(&mut self, slot: usize, mut origin: Vec3, yaw: f32, look: Look) {
         self.cars[slot] = None;
-        let mut solids = near(self.track, origin);
-        solids.extend(self.cars.iter().flatten().flat_map(|c| (0..6).map(|i| c.cell(i))));
+        let mut solids = self.track.near(origin);
+        solids.extend(self.cars.iter().flatten().flat_map(|c| {
+            (0..6).map(|i| {
+                let cell = c.cell(i);
+                Obb { center: cell.center + c.base, ..cell }
+            })
+        }));
         let car = loop {
             let car = Car::new(origin, yaw, look);
-            if !solids.iter().any(|b| car.pos.iter().any(|p| b.penetration(*p).is_some())) {
+            if !solids.iter().any(|b| car.pos.iter().any(|p| b.penetration(*p + car.base).is_some())) {
                 break car;
             }
             origin.y += 0.5;
@@ -536,7 +570,7 @@ impl Sim {
     /// Répare la voiture sur place et la remet à l'endroit.
     pub fn reset(&mut self, slot: usize) {
         if let Some(car) = &self.cars[slot] {
-            let (mut c, mut f) = (center(&car.pos), forward(&car.pos));
+            let (mut c, mut f) = (car.center(), forward(&car.pos));
             if let Some((road, yaw)) = self.track.rescue(c) {
                 (c, f) = (road, vec3(yaw.sin(), 0.0, yaw.cos()));
             }
@@ -547,8 +581,8 @@ impl Sim {
 
     pub fn tick(&mut self) {
         let track = self.track;
-        let around: Vec<Vec<Obb>> =
-            self.cars.iter().map(|c| c.as_ref().map_or(vec![], |c| near(track, center(&c.pos)))).collect();
+        self.cars.iter_mut().flatten().for_each(Car::rebase);
+        let around: Vec<Vec<Obb>> = self.cars.iter().map(|c| c.as_ref().map_or(vec![], |c| c.around(track))).collect();
         for _ in 0..SUBSTEPS {
             for i in 0..self.cars.len() {
                 let (left, right) = self.cars.split_at_mut(i);
@@ -556,7 +590,7 @@ impl Sim {
                 a.beam_forces();
                 a.wheel_forces(track, &around[i]);
                 for b in left.iter_mut().flatten() {
-                    if a.pos[0].distance_squared(b.pos[0]) < 100.0 {
+                    if (a.pos[0] + a.base - b.base).distance_squared(b.pos[0]) < 100.0 {
                         collide(a, b);
                         collide(b, a);
                     }
@@ -571,7 +605,7 @@ impl Sim {
         let (hx, hz) = track.half();
         for i in 0..self.cars.len() {
             // Un NaN échoue aussi à la comparaison et déclenche la réapparition.
-            let lost = |c: &&Car| !c.pos.iter().all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 2000.0);
+            let lost = |c: &&Car| !c.pos.iter().map(|p| *p + c.base).all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 2000.0);
             if let Some(look) = self.cars[i].as_ref().filter(lost).map(|c| c.look) {
                 self.spawn_at_start(i, look);
             }
@@ -616,8 +650,8 @@ mod tests {
         c.keys = THROTTLE;
         run(&mut s, 8.0);
         let c = car(&mut s, 0);
-        println!("8 s plein gaz: v={} x={} dégâts={}", c.velocity(), center(&c.pos).x, damage(c));
-        assert!(c.velocity().z > 25.0 && center(&c.pos).x.abs() < 1.0 && damage(c) == 0.0);
+        println!("8 s plein gaz: v={} x={} dégâts={}", c.velocity(), c.center().x, damage(c));
+        assert!(c.velocity().z > 25.0 && c.center().x.abs() < 1.0 && damage(c) == 0.0);
         c.keys = BRAKE;
         run(&mut s, 8.0);
         let v = car(&mut s, 0).velocity();
@@ -657,7 +691,7 @@ mod tests {
         car(&mut s, 0).vel = [Vec3::Z * 20.0; NODES];
         car(&mut s, 0).keys = THROTTLE | LEFT;
         run(&mut s, 1.0);
-        assert!(center(&car(&mut s, 0).pos).x > 0.5);
+        assert!(car(&mut s, 0).center().x > 0.5);
         run(&mut s, 5.0);
         let (_, up) = wheel_frame(&car(&mut s, 0).pos, 0, 0.0);
         println!("virage: up={up} v={}", car(&mut s, 0).velocity().length());
@@ -688,7 +722,7 @@ mod tests {
         println!("choc arrière: {a} / {b}, dégâts {} {}", damage(car(&mut s, 0)), damage(car(&mut s, 1)));
         assert!(b > 7.0 && a < 17.0 && (a + b - 25.0).abs() < 4.0);
         assert!(damage(car(&mut s, 0)) > 0.02 && damage(car(&mut s, 1)) > 0.02);
-        assert!(center(&car(&mut s, 0).pos).z < center(&car(&mut s, 1).pos).z);
+        assert!(car(&mut s, 0).center().z < car(&mut s, 1).center().z);
     }
 
     #[test]
@@ -700,7 +734,7 @@ mod tests {
             car(&mut s, 0).keys = THROTTLE;
             run(&mut s, 5.0);
             let c = car(&mut s, 0);
-            let p = center(&c.pos);
+            let p = c.center();
             println!("{}: v={} sol={:?} dégâts={}", SPECS[model as usize].name, c.velocity().length(), TRACK.surface(p.x, p.z), damage(c));
             assert!(c.velocity().length() > 20.0 && damage(c) == 0.0);
             assert_eq!(TRACK.surface(p.x, p.z), Surface::Asphalt);
@@ -719,11 +753,37 @@ mod tests {
     }
 
     #[test]
+    fn autopilot_laps_the_nordschleife() {
+        clean_lap(&crate::track::NORDSCHLEIFE, crate::track::NORDSCHLEIFE.line.clone());
+    }
+
+    #[test]
+    fn autopilot_loops_the_autobahn() {
+        clean_lap(&crate::track::AUTOBAHN, crate::track::AUTOBAHN.line.clone());
+    }
+
+    /// Loin du centre du monde, une voiture arrêtée ne tremble pas et ne se déforme pas.
+    #[test]
+    fn a_car_rests_quietly_far_from_the_origin() {
+        let mut s = Sim { track: &crate::track::AUTOBAHN, cars: vec![None] };
+        let p = s.track.line[400];
+        assert!(p.z.abs() > 2500.0, "{p}");
+        s.spawn(0, p + Vec3::Y * 0.5, 0.0, Look::default());
+        car(&mut s, 0).keys = HANDBRAKE; // la route est en légère pente
+        run(&mut s, 4.0);
+        let c = car(&mut s, 0);
+        println!("au repos à {} : vitesse {}", c.center(), c.velocity().length());
+        assert!(c.velocity().length() < 0.05 && damage(c) == 0.0);
+    }
+
+    #[test]
     fn autopilot_laps_montreal() {
         clean_lap(&crate::track::MONTREAL, crate::track::MONTREAL.line.clone());
     }
 
     fn clean_lap(track: &'static Track, line: Vec<Vec3>) {
+        // Allure en virage, en m/s² : la Nordschleife est étroite, on y coupe moins.
+        let pace = if track.half().0 > 3000.0 { 3.4 } else { 5.0 };
         let line: Vec<Vec3> = line.iter().map(|p| p.with_y(0.0)).collect();
         let mut s = Sim { track, cars: vec![None] };
         s.spawn_at_start(0, Look::default());
@@ -732,17 +792,17 @@ mod tests {
             (0..line.len()).min_by(|a, b| d(&line[*a]).total_cmp(&d(&line[*b]))).unwrap()
         };
         let at = |i: usize| line[i % line.len()];
-        let (mut travelled, mut last, mut off, mut ticks) = (0i32, nearest(center(&car(&mut s, 0).pos)), 0, 0);
-        while travelled < line.len() as i32 && ticks < 60 * 600 {
+        let (mut travelled, mut last, mut off, mut ticks) = (0i32, nearest(car(&mut s, 0).center()), 0, 0);
+        while travelled < line.len() as i32 && ticks < 60 * 1500 {
             let c = car(&mut s, 0);
-            let (p, f, v) = (center(&c.pos), forward(&c.pos), c.velocity().length());
+            let (p, f, v) = (c.center(), forward(&c.pos), c.velocity().length());
             let i = nearest(p);
             travelled += (i as i32 - last as i32 + line.len() as i32 / 2).rem_euclid(line.len() as i32) - line.len() as i32 / 2;
             last = i;
             // Virage le plus serré sur la distance de freinage
             let turn = |k: usize| (at(k + 36) - at(k + 18)).normalize().angle_between((at(k + 18) - at(k)).normalize()) / 18.0;
-            let limit = (0..(40.0 + v * v / 12.0) as usize).step_by(4).map(|k| (5.0 / turn(i + line.len() - 24 + k).max(1e-3) + (k as f32 - 24.0).max(0.0) * 8.0).sqrt());
-            let limit = limit.fold(45.0, f32::min);
+            let limit = (0..(40.0 + v * v / 12.0) as usize).step_by(4).map(|k| (pace / turn(i + line.len() - 24 + k).max(1e-3) + (k as f32 - 24.0).max(0.0) * 8.0).sqrt());
+            let limit = limit.fold(if track.half().0 > 3000.0 { 34.0 } else { 45.0 }, f32::min);
             let to = at(i + 6 + (v * 0.45) as usize) - p.with_y(0.0);
             let side = f.z * to.x - f.x * to.z;
             let wanted = (side / to.length_squared().max(1.0) * 5.8).clamp(-0.6, 0.6);
@@ -754,7 +814,7 @@ mod tests {
         }
         let c = car(&mut s, 0);
         println!("tour de {} m : {travelled} m en {:.1} s, hors piste {off} ticks, dégâts {}", line.len(), ticks as f32 * TICK, damage(c));
-        assert!(travelled >= line.len() as i32, "bloqué à {}", center(&c.pos));
+        assert!(travelled >= line.len() as i32, "bloqué à {}", c.center());
         assert!(off < 60 && damage(c) < 0.01);
     }
 
@@ -768,7 +828,7 @@ mod tests {
         let (mut i, mut off, mut ticks) = (20, 0, 0);
         while i + 10 < line.len() && ticks < 60 * 900 {
             let c = car(&mut s, 0);
-            let (p, f, v) = (center(&c.pos), forward(&c.pos), c.velocity().length());
+            let (p, f, v) = (c.center(), forward(&c.pos), c.velocity().length());
             let d = |k: &usize| at(*k).distance_squared(p.with_y(0.0));
             i = (i.saturating_sub(5)..(i + 15).min(line.len())).min_by(|a, b| d(a).total_cmp(&d(b))).unwrap();
             let turn = |k: usize| (at(k + 12) - at(k + 6)).angle_between(at(k + 6) - at(k)) / 6.0;
@@ -788,7 +848,7 @@ mod tests {
         }
         let c = car(&mut s, 0);
         println!("col: {i} m sur {} en {:.1} s, hors route {off} ticks, dégâts {}", line.len(), ticks as f32 * TICK, damage(c));
-        assert!(i + 10 >= line.len(), "bloqué à {i} m, {}", center(&c.pos));
+        assert!(i + 10 >= line.len(), "bloqué à {i} m, {}", c.center());
         assert!(off < 30 && damage(c) < 0.01);
     }
 
@@ -799,7 +859,7 @@ mod tests {
         let out = (q - p).cross(Vec3::Y).normalize() * 18.0;
         s.spawn(0, vec3(p.x + out.x, TOUGE.ground(p.x + out.x, p.z + out.z).0 + 1.0, p.z + out.z), 0.0, Look::default());
         s.reset(0);
-        let c = center(&car(&mut s, 0).pos);
+        let c = car(&mut s, 0).center();
         assert_eq!(TOUGE.surface(c.x, c.z), Surface::Asphalt);
     }
 
@@ -810,7 +870,7 @@ mod tests {
             let mut s = sim(vec![], 1);
             run(&mut s, 1.0);
             car(&mut s, 0).vel = [Vec3::Z * 30.0; NODES];
-            let from = center(&car(&mut s, 0).pos).z;
+            let from = car(&mut s, 0).center().z;
             car(&mut s, 0).keys = BRAKE | extra;
             let mut locked = false;
             while car(&mut s, 0).velocity().z > 1.5 {
@@ -818,13 +878,13 @@ mod tests {
                 locked |= car(&mut s, 0).limits & 15 != 0;
             }
             assert!(locked);
-            let straight = center(&car(&mut s, 0).pos).z - from;
+            let straight = car(&mut s, 0).center().z - from;
             let mut s = sim(vec![], 1);
             run(&mut s, 1.0);
             car(&mut s, 0).vel = [Vec3::Z * 30.0; NODES];
             car(&mut s, 0).keys = BRAKE | LEFT | extra;
             run(&mut s, 1.6);
-            (straight, center(&car(&mut s, 0).pos).x)
+            (straight, car(&mut s, 0).center().x)
         };
         let (with, without) = (stop(0), stop(NO_ABS));
         println!("freinage à 108 km/h : ABS {with:?}, sans {without:?} (distance, déport en braquant)");
@@ -841,7 +901,7 @@ mod tests {
             car(&mut s, 0).keys = THROTTLE | extra;
             run(&mut s, 3.0);
             assert!(car(&mut s, 0).limits >> 4 != 0 || car(&mut s, 0).velocity().length() > 30.0);
-            (car(&mut s, 0).velocity().length(), center(&car(&mut s, 0).pos).x)
+            (car(&mut s, 0).velocity().length(), car(&mut s, 0).center().x)
         };
         let (with, without) = (launch(0), launch(NO_TCS));
         println!("F40, 3 s plein gaz : TCS {with:?}, sans {without:?}");
@@ -871,7 +931,7 @@ mod tests {
         car(&mut s, 0).vel = [vec3(6.5, 0.0, 24.0); NODES];
         run(&mut s, 1.5);
         let c = car(&mut s, 0);
-        println!("rail: v={} x={} dégâts={}", c.velocity(), center(&c.pos).x, damage(c));
+        println!("rail: v={} x={} dégâts={}", c.velocity(), c.center().x, damage(c));
         assert!(c.velocity().z > 10.0 && c.pos.iter().all(|p| p.x < 3.2));
     }
 

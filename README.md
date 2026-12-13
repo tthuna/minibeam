@@ -1,6 +1,6 @@
 # MiniBeam
 
-Petit jeu de voitures à carrosserie déformable, en multijoueur, sur quatre tracés : Nevers Magny-Cours, la route 33 du mont Haruna, Spa-Francorchamps et Montréal tel qu'en 1988. Vingt et une voitures, de la Renault Super 5 GT Turbo à la Ferrari F40. Windows 10 ou 11.
+Petit jeu de voitures à carrosserie déformable, en multijoueur, sur six tracés : Nevers Magny-Cours, la route 33 du mont Haruna, Spa-Francorchamps, Montréal tel qu'en 1988, la Nordschleife du Nürburgring et l'Autobahn A 5. Vingt et une voitures, de la Renault Super 5 GT Turbo à la Ferrari F40. Windows 10 ou 11.
 
 **[Télécharger le lanceur](https://github.com/tthuna/minibeam/releases/latest/download/MiniBeam-Launcher.exe)** : il installe le jeu et le garde à jour.
 
@@ -25,6 +25,8 @@ On y choisit aussi :
 La ligne **Circuit** du menu choisit où se joue la partie hébergée ; les joueurs qui la rejoignent suivent l'hôte. Au mont Haruna, réparer une voiture tombée en contrebas la repose sur la route.
 
 Montréal 1988 est reconstitué à partir du tracé actuel : les virages modifiés depuis sont approximatifs.
+
+La Nordschleife est complète (20,7 km, 290 m de dénivelé). L'Autobahn est un tronçon réel sans limitation de l'A 5, entre Darmstadt et Francfort : 9 km dans chaque sens, reliés par deux boucles de demi-tour qui n'existent pas en vrai.
 
 ## Développement
 

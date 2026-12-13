@@ -27,6 +27,7 @@ pub const CONCRETE: u32 = 0;
 pub const PLAIN: u32 = 2;
 pub const SEATS: u32 = 3;
 const TREES: u32 = 5;
+pub const SIGNS: u32 = 7;
 
 pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
@@ -376,6 +377,7 @@ pub fn build() -> Track {
         .collect();
     track.line = line.iter().zip(&y).map(|(p, y)| vec3(p.x, *y, p.y)).collect();
     track.mountain = true;
+    track.lane = 1.9;
     track.boxes = boxes;
     track.decor = Some(decor);
     track

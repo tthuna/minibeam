@@ -2,9 +2,10 @@
 
 use crate::physics::{center, forward, rest_nodes, wheel_frame, Look, NODES, POINTS, SPECS};
 use crate::shaders;
-use crate::track::{self, Track, MAPS};
+use crate::track::{self, Track, BLOCK, COLUMNS, MAPS, TILE};
 use macroquad::miniquad::*;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
+use macroquad::math::Vec3Swizzles;
 use macroquad::prelude::{get_internal_gl, vec3, vec4, Color, Image, Mat3, Mat4, Vec2, Vec3, Vec4};
 
 #[repr(C)]
@@ -45,7 +46,7 @@ macro_rules! asset {
 }
 
 /// Textures du décor, dans l'ordre des constantes de build_track.py ; la troisième est blanche.
-const SCENERY: [&[u8]; 7] = [
+const SCENERY: [&[u8]; 8] = [
     asset!("textures/concrete.jpg"),
     asset!("textures/corrugated.jpg"),
     &[],
@@ -53,6 +54,7 @@ const SCENERY: [&[u8]; 7] = [
     asset!("textures/ads.jpg"),
     asset!("textures/trees.png"),
     asset!("textures/facade.jpg"),
+    asset!("textures/signs.png"),
 ];
 const GROUND: [&[u8]; 6] = [
     asset!("textures/asphalt.jpg"),
@@ -140,14 +142,16 @@ struct Mesh {
     indices: BufferId,
     /// (texture, premier indice, nombre d'indices)
     groups: Vec<(u32, i32, i32)>,
+    /// Cercle (x, z, rayon) qui contient chaque groupe ; vide, tout est toujours dessiné.
+    areas: Vec<Vec3>,
 }
 
 /// Ce qui change d'un circuit à l'autre.
 struct Place {
     scenery: Mesh,
     terrain: Mesh,
-    /// Cartes de surface et d'abscisse.
-    maps: [TextureId; 2],
+    /// Cartes de surface et d'abscisse, puis numéros des tuiles.
+    maps: [TextureId; 3],
 }
 
 pub struct Renderer {
@@ -163,7 +167,8 @@ pub struct Renderer {
     garage_env: TextureId,
     scenery_textures: Vec<TextureId>,
     ground_textures: Vec<TextureId>,
-    places: Vec<Place>,
+    /// Circuits chargés à leur première apparition.
+    places: RefCell<Vec<Option<Place>>>,
     garage: Mesh,
     screen: Mesh,
     sprites: Mesh,
@@ -251,6 +256,7 @@ fn upload(ctx: &mut dyn RenderingBackend, v: &[Vertex], i: &[u32], groups: Vec<(
         vertices: ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(v)),
         indices: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(i)),
         groups,
+        areas: vec![],
     }
 }
 
@@ -279,25 +285,45 @@ fn load_mesh(ctx: &mut dyn RenderingBackend, b: &[u8]) -> Mesh {
 /// Décor calculé : des quadrilatères rangés par texture.
 fn decor_mesh(ctx: &mut dyn RenderingBackend, decor: &crate::touge::Decor) -> Mesh {
     let (mut v, mut idx, mut groups) = (Vec::new(), Vec::<u32>::new(), Vec::new());
+    let mut areas = Vec::new();
     for (texture, quads) in &decor.groups {
-        let (first, base) = (idx.len() as i32, v.len() as u32);
-        v.extend_from_slice(quads);
-        idx.extend((0..quads.len() as u32 / 4).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| base + q * 4 + k)));
-        groups.push((*texture, first, idx.len() as i32 - first));
+        // Rangé par zones de 300 m, pour ne dessiner que celles qui sont en vue
+        let mut zones = std::collections::BTreeMap::<(i32, i32), Vec<&[Vertex]>>::new();
+        for q in quads.chunks_exact(4) {
+            zones.entry(((q[0].pos.x / 300.0).floor() as i32, (q[0].pos.z / 300.0).floor() as i32)).or_default().push(q);
+        }
+        for zone in zones.values() {
+            let (first, base) = (idx.len() as i32, v.len() as u32);
+            let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
+            for p in zone.iter().flat_map(|q| q.iter()) {
+                (low, high) = (low.min(p.pos.xz()), high.max(p.pos.xz()));
+                v.push(*p);
+            }
+            idx.extend((0..zone.len() as u32).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| base + q * 4 + k)));
+            groups.push((*texture, first, idx.len() as i32 - first));
+            areas.push(((low + high) * 0.5).extend((high - low).length() * 0.5));
+        }
     }
-    upload(ctx, &v, &idx, groups)
+    Mesh { areas, ..upload(ctx, &v, &idx, groups) }
 }
 
 fn load_place(ctx: &mut dyn RenderingBackend, track: &Track) -> Place {
     let (hx, hz) = track.half();
-    let size = ((hx * 2.0) as u32, (hz * 2.0) as u32);
+    let size = match &track.tiles {
+        Some(_) => ((COLUMNS * TILE) as u32, (track.surface.len() / 4 / (COLUMNS * TILE)) as u32),
+        None => ((hx * 2.0) as u32, (hz * 2.0) as u32),
+    };
+    let (count, index) = match &track.tiles {
+        Some(t) => (t.size, t.index.iter().flat_map(|i| [(i >> 8) as u8, *i as u8, 0, 255]).collect()),
+        None => ((1, 1), vec![0; 4]),
+    };
     Place {
         scenery: match &track.decor {
             Some(decor) => decor_mesh(ctx, decor),
             None => load_mesh(ctx, asset!("models/scenery.mesh")),
         },
         terrain: terrain_mesh(ctx, track),
-        maps: [raw_texture(ctx, size, &track.surface, true), raw_texture(ctx, size, &track.kerb, true)],
+        maps: [raw_texture(ctx, size, &track.surface, true), raw_texture(ctx, size, &track.kerb, true), raw_texture(ctx, (count.0 as u32, count.1 as u32), &index, true)],
     }
 }
 
@@ -315,17 +341,28 @@ fn terrain_mesh(ctx: &mut dyn RenderingBackend, track: &Track) -> Mesh {
         color: [255; 4],
     };
     let (mut v, mut idx) = (Vec::new(), Vec::new());
-    for j in 0..h {
-        for i in 0..w {
-            v.push(vertex(track.point(i, j), normal(i, j)));
-        }
-    }
+    // Sommets créés à leur premier usage : les blocs plats, loin de la piste, n'en ont que quatre
+    let mut known = vec![u32::MAX; w * h];
+    let mut cell = |i: usize, j: usize, step: usize| {
+        let [a, b, c, d] = [(i, j), (i + step, j), (i, j + step), (i + step, j + step)].map(|(i, j)| {
+            let slot = &mut known[j * w + i];
+            if *slot == u32::MAX {
+                *slot = v.len() as u32;
+                v.push(vertex(track.point(i, j), normal(i, j)));
+            }
+            *slot
+        });
+        // Même diagonale que Track::ground
+        idx.extend([a, b, d, a, d, c]);
+    };
+    let blocks = (w - 1) / BLOCK;
     for j in 0..h - 1 {
         for i in 0..w - 1 {
-            let a = (j * w + i) as u32;
-            let (b, c, d) = (a + 1, a + w as u32, a + w as u32 + 1);
-            // Même diagonale que Track::ground
-            idx.extend([a, b, d, a, d, c]);
+            if !track.coarse.get(j / BLOCK * blocks + i / BLOCK).is_some_and(|c| *c) {
+                cell(i, j, 1);
+            } else if i % BLOCK == 0 && j % BLOCK == 0 {
+                cell(i, j, BLOCK);
+            }
         }
     }
     // Campagne au-delà du relief connu : le bord est prolongé sur 3 km
@@ -364,12 +401,10 @@ fn car_frame(p: &[Vec3; POINTS], rest: &[Vec3; NODES]) -> Mat4 {
 
 impl Renderer {
     pub fn new() -> Self {
-        // Les circuits se calculent en parallèle ; ils sont ensuite prêts pour l'envoi à la carte graphique.
-        std::thread::scope(|s| {
-            for map in 0..MAPS.len() as u8 {
-                s.spawn(move || track::get(map).size);
-            }
-        });
+        // Les circuits se calculent en tâche de fond ; qui en a besoin plus tôt attend la fin du sien.
+        for map in 0..MAPS.len() as u8 {
+            std::thread::spawn(move || track::get(map).size);
+        }
         let ctx: &mut dyn RenderingBackend = unsafe { get_internal_gl().quad_context };
         let solid = || PipelineParams {
             depth_test: Comparison::LessOrEqual,
@@ -385,7 +420,7 @@ impl Renderer {
         let offset = PipelineParams { depth_write_offset: Some((1.5, 2.0)), ..solid() };
         let object_shadow = pipeline(ctx, object_source, true, &object_images, &object_uniforms, offset);
         let terrain_images = [
-            "shadowmap", "envmap", "surfacemap", "alongmap", "asphaltTex", "asphaltNormal", "grassTex",
+            "shadowmap", "envmap", "surfacemap", "alongmap", "tilemap", "asphaltTex", "asphaltNormal", "grassTex",
             "grassNormal", "gravelTex", "gravelNormal",
         ];
         let terrain_uniforms = [float4("opts"), float4("map"), float4("cars").array(16)];
@@ -434,13 +469,14 @@ impl Renderer {
             garage_env: texture(ctx, asset!("textures/garage_env.jpg")),
             scenery_textures: SCENERY.iter().map(|b| texture(ctx, b)).collect(),
             ground_textures,
-            places: (0..MAPS.len() as u8).map(|m| load_place(ctx, track::get(m))).collect(),
+            places: RefCell::new(MAPS.iter().map(|_| None).collect()),
             garage: load_mesh(ctx, asset!("models/garage.mesh")),
             screen: upload(ctx, &triangle, &[0, 1, 2], vec![(0, 0, 3)]),
             sprites: Mesh {
                 vertices: ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, room),
                 indices: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&quads)),
                 groups: vec![],
+                areas: vec![],
             },
             cars: RefCell::new(CARS.iter().map(|_| None).collect()),
             rims: RIMS.iter().map(|m| load_mesh(ctx, m)).collect(),
@@ -468,8 +504,8 @@ impl Renderer {
         }
     }
 
-    fn place(&self) -> &Place {
-        &self.places[track::current_map() as usize]
+    fn place(&self) -> Ref<'_, Place> {
+        Ref::map(self.places.borrow(), |p| p[track::current_map() as usize].as_ref().expect("circuit chargé par draw"))
     }
 
     pub fn draw(&self, scene: &Scene) {
@@ -477,6 +513,10 @@ impl Renderer {
         gl.flush();
         let ctx: &mut dyn RenderingBackend = gl.quad_context;
         self.load_cars(ctx, scene.cars);
+        if !scene.garage {
+            let slot = &mut self.places.borrow_mut()[track::current_map() as usize];
+            slot.get_or_insert_with(|| load_place(ctx, track::current()));
+        }
         let (w, h) = window::screen_size();
         let projection = Mat4::perspective_rh_gl(scene.fov, w / h, 0.15, 5000.0);
         let camera = projection * Mat4::look_at_rh(scene.eye, scene.target, Vec3::Y);
@@ -537,8 +577,8 @@ impl Renderer {
             let (hx, hz) = track.half();
             let uniforms = TerrainUniforms {
                 frame: frame(camera, Mat4::IDENTITY),
-                opts: Vec4::ZERO,
-                map: vec4(hx, hz, track.start, track.mountain as u8 as f32),
+                opts: vec4(0.0, track.tiles.is_some() as u8 as f32, track.lane, 0.0),
+                map: vec4(hx, hz, track.start, if track.motorway { 2.0 } else { track.mountain as u8 as f32 }),
                 cars,
             };
             draw_mesh(ctx, &place.terrain, &uniforms, |_| images.clone());
@@ -581,8 +621,18 @@ impl Renderer {
         };
         // Dans le garage, le plafond cacherait la lumière.
         if !(scene.garage && shadow) {
-            let place = if scene.garage { &self.garage } else { &self.place().scenery };
-            draw_mesh(ctx, place, &uniforms, |t| vec![self.scenery_textures[t as usize], shadow_map, envmap]);
+            let images = |t: u32| vec![self.scenery_textures[t as usize], shadow_map, envmap];
+            if scene.garage {
+                draw_mesh(ctx, &self.garage, &uniforms, images);
+            } else {
+                // Zones hors de la carte d'ombre, derrière la caméra ou perdues dans la brume
+                let (eye, ahead) = (scene.eye.xz(), (scene.target - scene.eye).xz().normalize_or_zero());
+                let seen = |a: &Vec3| {
+                    let d = a.xy() - eye;
+                    if shadow { d.length() < a.z + SHADOW_REACH * 2.5 } else { d.length() < a.z + 4000.0 && d.dot(ahead) > -a.z - 20.0 }
+                };
+                draw_visible(ctx, &self.place().scenery, &uniforms, images, seen);
+            }
         }
         for car in scene.cars {
             let model = car_frame(&car.points, &rest);
@@ -615,7 +665,20 @@ impl Renderer {
 }
 
 fn draw_mesh<U>(ctx: &mut dyn RenderingBackend, mesh: &Mesh, uniforms: &U, images: impl Fn(u32) -> Vec<TextureId>) {
-    for &(texture, first, count) in &mesh.groups {
+    draw_visible(ctx, mesh, uniforms, images, |_| true);
+}
+
+fn draw_visible<U>(
+    ctx: &mut dyn RenderingBackend,
+    mesh: &Mesh,
+    uniforms: &U,
+    images: impl Fn(u32) -> Vec<TextureId>,
+    seen: impl Fn(&Vec3) -> bool,
+) {
+    for (k, &(texture, first, count)) in mesh.groups.iter().enumerate() {
+        if mesh.areas.get(k).is_some_and(|a| !seen(a)) {
+            continue;
+        }
         ctx.apply_bindings(&Bindings {
             vertex_buffers: vec![mesh.vertices],
             index_buffer: mesh.indices,

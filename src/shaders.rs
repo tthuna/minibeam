@@ -167,10 +167,12 @@ void main() {
 "#;
 
 pub const TERRAIN_FS: &str = r#"
-uniform vec4 map;        // demi-étendues x et z, abscisse du départ, w : 1 au col de montagne
+uniform vec4 opts;       // y : cartes en tuiles, z : écart des places de la grille
+uniform vec4 map;        // demi-étendues x et z, abscisse du départ, w : 1 au col de montagne, 2 sur autoroute
 uniform vec4 cars[16];   // position et cap de chaque voiture : occlusion au sol
 uniform sampler2D surfacemap;
 uniform sampler2D alongmap;
+uniform sampler2D tilemap;
 uniform sampler2D asphaltTex;
 uniform sampler2D asphaltNormal;
 uniform sampler2D grassTex;
@@ -180,19 +182,34 @@ uniform sampler2D gravelNormal;
 in vec3 vWorld;
 centroid in vec3 vNormal;
 out vec4 frag;
+// Pixel du circuit vers pixel des cartes ; en tuiles, comme Tiles::pixel dans track.rs
+ivec2 place(ivec2 p) {
+    if (opts.y < 0.5) return clamp(p, ivec2(0), textureSize(surfacemap, 0) - 1);
+    p = clamp(p, ivec2(0), ivec2(map.xy * 2.0) - 1);
+    vec4 t = texelFetch(tilemap, p / 64, 0);
+    int tile = int(t.r * 255.0 + 0.5) * 256 + int(t.g * 255.0 + 0.5);
+    return ivec2(tile % 64, tile / 64) * 64 + p % 64;
+}
 // Interpolation à la main : les distances sont codées sur deux octets
 vec4 surfaceAt(ivec2 p) {
-    vec4 s = texelFetch(surfacemap, clamp(p, ivec2(0), textureSize(surfacemap, 0) - 1), 0);
+    vec4 s = texelFetch(surfacemap, place(p), 0);
     return vec4((s.r * 65280.0 + s.g * 255.0) / 65535.0 * 128.0 - 64.0, (s.ba * 2.0 - 1.0) * 8.0, 0.0);
 }
 vec4 alongAt(ivec2 p) {
-    vec4 s = texelFetch(alongmap, clamp(p, ivec2(0), textureSize(alongmap, 0) - 1), 0);
+    vec4 s = texelFetch(alongmap, place(p), 0);
+    if (opts.y > 0.5) {
+        // Abscisse sur 23 bits, en 1/256 m ; le bit de tête du troisième octet marque les vibreurs
+        float low = floor(s.b * 255.0 + 0.5), kerb = step(128.0, low);
+        return vec4((floor(s.r * 255.0 + 0.5) * 256.0 + floor(s.g * 255.0 + 0.5)) * 0.5 + (low - 128.0 * kerb) / 256.0,
+                    kerb, (s.a * 2.0 - 1.0) * 12.0, 0.0);
+    }
     return vec4((s.r * 65280.0 + s.g * 255.0) / 65535.0 * 8192.0, s.b, (s.a * 2.0 - 1.0) * 12.0, 0.0);
 }
 #define BILINEAR(f, q) mix(mix(f(ivec2(floor(q))), f(ivec2(floor(q)) + ivec2(1, 0)), fract(q).x), mix(f(ivec2(floor(q)) + ivec2(0, 1)), f(ivec2(floor(q)) + ivec2(1, 1)), fract(q).x), fract(q).y)
 float band(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
 void main() {
     vec2 xz = vWorld.xz;
+    float pass = map.w == 1.0 ? 1.0 : 0.0, motorway = map.w == 2.0 ? 1.0 : 0.0;
     vec3 n = normalize(vNormal);
     float grain = texture(grassTex, xz / 37.0).g;       // variations à grande échelle
     float blotch = texture(grassTex, xz / 61.0).g;
@@ -208,8 +225,8 @@ void main() {
     vec3 tarC = linear(texture(asphaltTex, xz / 2.7).rgb), tarN = texture(asphaltNormal, xz / 2.7).xyz;
     float bumpiness = 0.9, gloss = 0.0;
     // Au col : sous-bois plus sombre, et terre à nu dans les pentes raides
-    albedo *= mix(1.0, 0.72, map.w);
-    float bare = map.w * (1.0 - smoothstep(0.80, 0.90, n.y + (g1.g - 0.35) * 0.12));
+    albedo *= mix(1.0, 0.72, pass);
+    float bare = pass * (1.0 - smoothstep(0.80, 0.90, n.y + (g1.g - 0.35) * 0.12));
     albedo = mix(albedo, gravelC * vec3(0.26, 0.20, 0.14), bare);
     bump = mix(bump, gravelN, bare);
 
@@ -234,22 +251,33 @@ void main() {
             vec4 a = BILINEAR(alongAt, q);
             // Gomme déposée sur la trajectoire
             float streaks = textureLod(grassTex, vec2(a.z / 7.0, a.x / 160.0), 2.0).g;
-            vec3 racing = tar * mix(1.0, 0.35 + 0.7 * streaks, 1.0 - smoothstep(1.2, 4.6, abs(a.z)));
-            float white = band(s.x, -0.27, -0.12, px);
+            vec3 racing = tar * mix(1.0, 0.35 + 0.7 * streaks, (1.0 - motorway) * (1.0 - smoothstep(1.2, 4.6, abs(a.z))));
+            float white = (1.0 - motorway) * band(s.x, -0.27, -0.12, px);
             // Ligne de départ en damier, puis cases de la grille
             float d = a.x - map.z;
             float check = mod(floor(d / 0.4) + floor(a.z / 0.4), 2.0);
             racing = mix(racing, vec3(check * 0.6 + 0.015), band(d, -0.6, 0.6, px));
             for (int k = 0; k < 8; k++) {
                 float slot = d + 5.6 + float(k) * 9.0;
-                float lat = a.z - (k % 2 == 0 ? 1.0 : -1.0) * mix(3.2, 1.9, map.w);
+                float lat = a.z - (k % 2 == 0 ? 1.0 : -1.0) * opts.z;
                 white = max(white, band(slot, -0.1, 0.1, px) * band(lat, -1.2, 1.2, px));
                 white = max(white, band(slot, -0.9, 0.0, px) * max(band(lat, -1.2, -1.05, px), band(lat, 1.05, 1.2, px)));
             }
             racing = mix(racing, vec3(0.62) * (0.75 + 0.5 * blotch), white * 0.9);
             // Ligne centrale jaune de la route de montagne, interrompue sur la grille
-            float middle = map.w * band(a.z, -0.07, 0.07, px) * smoothstep(1.0, 2.0, d);
+            float middle = pass * band(a.z, -0.07, 0.07, px) * smoothstep(1.0, 2.0, d);
             racing = mix(racing, vec3(0.60, 0.33, 0.03) * (0.75 + 0.5 * blotch), middle * 0.9);
+            if (motorway > 0.5) {
+                // Chaussée claire, bords continus et trois lignes de voies : 6 m peints, 12 m de vide
+                float lane = band(mod(a.x, 18.0), 0.0, 6.0, px);
+                float lines = max(band(a.z, 8.45, 8.70, px), band(a.z, -6.75, -6.45, px));
+                for (int k = 0; k < 3; k++) {
+                    float c = 4.82 - 3.75 * float(k);
+                    lines = max(lines, band(a.z, c - 0.08, c + 0.08, px) * lane);
+                }
+                float joint = band(mod(a.z + 6.6, 3.75), 0.28, 0.32, px * 0.5);
+                racing = mix(racing * 1.35, vec3(0.66) * (0.8 + 0.4 * blotch), lines * 0.92) * (1.0 - 0.25 * joint);
+            }
             albedo = mix(albedo, racing, track);
             gloss = track;
             // Vibreurs rouges et blancs
