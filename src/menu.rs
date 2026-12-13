@@ -277,7 +277,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         }
         ui.text(&ui.medium, &error, (50.0, 625.0), 20.0, 0.0, Color::new(1.0, 0.45, 0.4, 1.0));
         ui.text(&ui.medium, concat!("Flèches + Entrée, ou souris  ·  version ", env!("CARGO_PKG_VERSION")), (50.0, 672.0), 17.0, 0.0, DIM);
-        ui.text(&ui.medium, "Tracé © contributeurs OpenStreetMap  ·  relief IGN  ·  textures Poly Haven", (50.0, 694.0), 14.0, 0.0, DIM);
+        ui.text(&ui.medium, "Tracé © contributeurs OpenStreetMap  ·  relief IGN et GSI  ·  textures Poly Haven", (50.0, 694.0), 14.0, 0.0, DIM);
 
         if let Some(action) = waiting {
             // La touche choisie ne doit pas agir aussi sur le menu.

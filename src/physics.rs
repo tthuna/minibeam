@@ -512,7 +512,7 @@ impl Sim {
         let (hx, hz) = track.half();
         for i in 0..self.cars.len() {
             // Un NaN échoue aussi à la comparaison et déclenche la réapparition.
-            let lost = |c: &&Car| !c.pos.iter().all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 400.0);
+            let lost = |c: &&Car| !c.pos.iter().all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 2000.0);
             if let Some(look) = self.cars[i].as_ref().filter(lost).map(|c| c.look) {
                 self.spawn_at_start(i, look);
             }

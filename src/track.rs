@@ -12,7 +12,7 @@ pub static TOUGE: LazyLock<Track> = LazyLock::new(crate::touge::build);
 
 /// Nom et description de chaque circuit ; l'indice circule sur le réseau.
 pub const MAPS: [(&str, &str); 2] =
-    [("Magny-Cours", "Circuit de Nevers Magny-Cours"), ("Col de Kazemori", "Descente de montagne, épingles et forêt")];
+    [("Magny-Cours", "Circuit de Nevers Magny-Cours"), ("Mont Haruna", "Route 33 du mont Haruna, Japon")];
 
 pub fn get(map: u8) -> &'static Track {
     if map == 0 { &TRACK } else { &TOUGE }

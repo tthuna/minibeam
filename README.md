@@ -1,6 +1,6 @@
 # MiniBeam
 
-Petit jeu de voitures à carrosserie déformable, en multijoueur, sur le circuit de Nevers Magny-Cours et au col de Kazemori, une descente de montagne imaginaire. Windows 10 ou 11.
+Petit jeu de voitures à carrosserie déformable, en multijoueur, sur le circuit de Nevers Magny-Cours et sur la route 33 du mont Haruna, au Japon. Windows 10 ou 11.
 
 **[Télécharger le lanceur](https://github.com/tthuna/minibeam/releases/latest/download/MiniBeam-Launcher.exe)** : il installe le jeu et le garde à jour.
 
@@ -16,7 +16,7 @@ Le menu **Options** règle les volumes, le plein écran, les touches et la boît
 
 ## Circuits
 
-La ligne **Circuit** du menu choisit où se joue la partie hébergée ; les joueurs qui la rejoignent suivent l'hôte. Au col, réparer une voiture tombée en contrebas la repose sur la route.
+La ligne **Circuit** du menu choisit où se joue la partie hébergée ; les joueurs qui la rejoignent suivent l'hôte. Au mont Haruna, réparer une voiture tombée en contrebas la repose sur la route.
 
 ## Développement
 
@@ -26,6 +26,6 @@ Les scripts de `tools/` fabriquent circuit, textures, voitures (Blender 5.2) et 
 
 ## Crédits
 
-Tracé : © contributeurs OpenStreetMap (ODbL). Relief : IGN RGE ALTI (Licence Ouverte). Textures et ciel : Poly Haven (CC0). Police : Barlow Condensed (OFL). Sons : ElevenLabs.
+Tracé : © contributeurs OpenStreetMap (ODbL). Relief : IGN RGE ALTI (Licence Ouverte) et tuiles altimétriques de la GSI (Geospatial Information Authority of Japan), adaptées. Textures et ciel : Poly Haven (CC0). Police : Barlow Condensed (OFL). Sons : ElevenLabs.
 
 Projet de fan, sans lien avec les constructeurs automobiles ni le circuit.

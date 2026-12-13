@@ -1,5 +1,6 @@
-//! Col de Kazemori : route de montagne imaginaire, calculée au lancement.
-//! Une descente étroite d'un bout à l'autre, avec une aire de demi-tour à chaque extrémité.
+//! Mont Haruna (Gunma, Japon) : descente de la route départementale 33, du col vers Ikaho.
+//! Tracé OpenStreetMap et relief GSI, voir tools/build_haruna.py ; décor calculé au lancement.
+//! Une aire de demi-tour est ajoutée à chaque extrémité.
 
 use crate::physics::Obb;
 use crate::render::Vertex;
@@ -9,8 +10,8 @@ use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
 /// Étendue en mètres ; un pixel des cartes de surface par mètre.
-const W: usize = 1024;
-const H: usize = 1280;
+const W: usize = 2560;
+const H: usize = 2240;
 /// Maille du relief : plus fine qu'à Magny-Cours, car les pentes sont raides.
 const CELL: f32 = 2.0;
 /// Demi-largeur de la chaussée et rayon des aires de demi-tour.
@@ -18,7 +19,6 @@ pub const HALF: f32 = 3.9;
 const LOT: f32 = 13.0;
 /// Distance entre le bord de la chaussée et les rails.
 const VERGE: f32 = 1.1;
-const GRADE: f32 = 0.05;
 /// Abscisse de la ligne de départ.
 const START: usize = 95;
 
@@ -27,66 +27,54 @@ const CONCRETE: u32 = 0;
 const PLAIN: u32 = 2;
 const TREES: u32 = 5;
 
-/// Sommets du tracé (x, z) et rayon du virage qui les arrondit, du haut vers le bas du col.
-const CORNERS: [(f32, f32, f32); 36] = [
-    (-300.0, -580.0, 0.0),
-    (-120.0, -545.0, 60.0),
-    (60.0, -575.0, 50.0),
-    (330.0, -500.0, 16.0),
-    (80.0, -430.0, 45.0),
-    (-100.0, -445.0, 45.0),
-    (-360.0, -350.0, 15.0),
-    (-130.0, -290.0, 40.0),
-    (40.0, -325.0, 35.0),
-    (200.0, -270.0, 40.0),
-    (390.0, -290.0, 20.0),
-    (400.0, -130.0, 30.0),
-    (210.0, -160.0, 35.0),
-    (60.0, -100.0, 30.0),
-    (-100.0, -150.0, 30.0),
-    (-260.0, -110.0, 35.0),
-    (-420.0, -150.0, 14.0),
-    (-300.0, 20.0, 30.0),
-    (-380.0, 150.0, 18.0),
-    (-150.0, 120.0, 40.0),
-    (20.0, 30.0, 25.0),
-    (180.0, 110.0, 30.0),
-    (400.0, 60.0, 15.0),
-    (200.0, 220.0, 40.0),
-    (20.0, 190.0, 35.0),
-    (-160.0, 270.0, 35.0),
-    (-400.0, 260.0, 15.0),
-    (-230.0, 370.0, 35.0),
-    (-60.0, 350.0, 30.0),
-    (90.0, 420.0, 35.0),
-    (260.0, 350.0, 35.0),
-    (420.0, 390.0, 16.0),
-    (230.0, 490.0, 40.0),
-    (50.0, 510.0, 40.0),
-    (-120.0, 580.0, 50.0),
-    (-330.0, 550.0, 0.0),
-];
-
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Milieu de la route, un point par mètre.
-fn centerline() -> Vec<Vec2> {
-    let corner = |i: usize| vec2(CORNERS[i].0, CORNERS[i].1);
-    let mut path = vec![corner(0)];
-    for i in 1..CORNERS.len() - 1 {
-        let (b, r) = (corner(i), CORNERS[i].2);
-        let (u, v) = ((corner(i - 1) - b).normalize(), (corner(i + 1) - b).normalize());
-        let half_turn = (PI - u.angle_between(v).abs()) / 2.0;
-        let middle = b + (u + v).normalize() * (r / half_turn.cos());
-        let (from, to) = (b + u * r * half_turn.tan() - middle, b + v * r * half_turn.tan() - middle);
-        let sweep = from.angle_between(to);
-        path.extend((0..=12).map(|k| middle + Vec2::from_angle(sweep * k as f32 / 12.0).rotate(from)));
-    }
-    path.push(corner(CORNERS.len() - 1));
+/// Tracé et relief réels, écrits par tools/build_haruna.py.
+struct Survey {
+    road: Vec<Vec2>,
+    /// Altitudes au-dessus du point le plus bas, une tous les STEP mètres.
+    heights: Vec<f32>,
+}
 
+const STEP: usize = 10;
+
+impl Survey {
+    fn load() -> Self {
+        let data: &[u8] = include_bytes!("../assets/haruna.bin");
+        let word = |i: usize| <[u8; 4]>::try_from(&data[i * 4..i * 4 + 4]).unwrap();
+        let int = |i: usize| u32::from_le_bytes(word(i)) as usize;
+        assert_eq!((int(0), int(1)), (W, H), "étendue à reporter dans touge.rs");
+        let count = int(2);
+        let road = (0..count).map(|k| vec2(f32::from_le_bytes(word(4 + k * 2)), f32::from_le_bytes(word(5 + k * 2))));
+        let heights = data[16 + count * 8..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as f32 / 10.0);
+        Survey { road: road.collect(), heights: heights.collect() }
+    }
+
+    fn height(&self, q: Vec2) -> f32 {
+        let (w, h) = (W / STEP + 1, H / STEP + 1);
+        let g = (q + vec2(W as f32, H as f32) * 0.5) / STEP as f32;
+        let (i, j) = ((g.x.max(0.0) as usize).min(w - 2), (g.y.max(0.0) as usize).min(h - 2));
+        let (u, v) = (g.x - i as f32, g.y - j as f32);
+        let c = |i: usize, j: usize| self.heights[j * w + i];
+        (c(i, j) * (1.0 - u) + c(i + 1, j) * u) * (1.0 - v) + (c(i, j + 1) * (1.0 - u) + c(i + 1, j + 1) * u) * v
+    }
+}
+
+/// Moyenne glissante répétée, extrémités fixes.
+fn smooth<T: Copy + std::ops::Add<Output = T> + std::ops::Mul<f32, Output = T>>(v: &mut [T], passes: usize) {
+    for _ in 0..passes {
+        let old = v.to_vec();
+        for i in 1..v.len() - 1 {
+            v[i] = (old[i - 1] + old[i] * 2.0 + old[i + 1]) * 0.25;
+        }
+    }
+}
+
+/// Milieu de la route, un point par mètre.
+fn centerline(path: &[Vec2]) -> Vec<Vec2> {
     let (mut line, mut ahead) = (vec![path[0]], 1.0);
     for s in path.windows(2) {
         let length = s[0].distance(s[1]);
@@ -96,13 +84,8 @@ fn centerline() -> Vec<Vec2> {
         }
         ahead -= length;
     }
-    // Entrées de virage progressives
-    for _ in 0..24 {
-        let old = line.clone();
-        for i in 1..line.len() - 1 {
-            line[i] = (old[i - 1] + old[i] * 2.0 + old[i + 1]) * 0.25;
-        }
-    }
+    // Arrondit les angles du relevé
+    smooth(&mut line, 24);
     line
 }
 
@@ -110,16 +93,13 @@ fn tangent(line: &[Vec2], i: usize) -> Vec2 {
     (line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)]).normalize()
 }
 
-/// Altitude de chaque point : descente continue, à plat aux deux bouts.
-fn profile(n: usize) -> Vec<f32> {
-    let mut y = vec![5.0; n];
-    for i in (0..n - 1).rev() {
-        let ends = smoothstep(30.0, 90.0, i as f32) * smoothstep(30.0, 90.0, (n - i) as f32);
-        y[i] = y[i + 1] + GRADE * ends * (1.0 + 0.35 * (i as f32 / 140.0).sin());
-    }
+/// Altitude de chaque point : le relief lissé le long de la route, à plat aux deux bouts.
+fn profile(survey: &Survey, line: &[Vec2]) -> Vec<f32> {
+    let last = line.len() - 1;
+    let mut y: Vec<f32> = (0..=last).map(|i| survey.height(line[i.clamp(40, last - 40)])).collect();
+    smooth(&mut y, 900);
     y
 }
-
 /// Point de la route le plus proche (distance, indice) de chaque nœud d'une grille, dans la limite de `reach`.
 fn nearest(line: &[Vec2], (w, h): (usize, usize), step: f32, shift: f32, reach: f32) -> Vec<(f32, usize)> {
     let mut out = vec![(f32::MAX, 0); w * h];
@@ -147,39 +127,13 @@ fn edge(line: &[Vec2], to_line: f32, q: Vec2) -> f32 {
     (to_line - HALF).min(lot)
 }
 
-/// Versants : moyenne des altitudes de la route pondérée par la distance, plus quelques bosses.
-fn hillside(line: &[Vec2], y: &[f32]) -> Vec<f32> {
-    const STEP: usize = 8;
-    let (cw, ch) = (W / STEP + 1, H / STEP + 1);
-    let mut coarse = Vec::with_capacity(cw * ch);
-    for j in 0..ch {
-        for i in 0..cw {
-            let q = vec2((i * STEP) as f32 - W as f32 / 2.0, (j * STEP) as f32 - H as f32 / 2.0);
-            let (mut sum, mut total, mut closest) = (0.0, 0.0, f32::MAX);
-            for k in (0..line.len()).step_by(8) {
-                let d2 = q.distance_squared(line[k]);
-                let weight = 1.0 / (d2 + 4.0).powi(2);
-                sum += y[k] * weight;
-                total += weight;
-                closest = closest.min(d2);
-            }
-            let bumps = (q.x / 41.0 + q.y / 67.0).sin() * 3.5 + (q.x / 73.0 - q.y / 38.0).sin() * 3.5;
-            coarse.push(sum / total + bumps * smoothstep(15.0, 70.0, closest.sqrt()));
-        }
-    }
-    let ratio = STEP / CELL as usize;
-    let (w, h) = ((cw - 1) * ratio + 1, (ch - 1) * ratio + 1);
-    let mut fine: Vec<f32> = (0..w * h)
-        .map(|n| {
-            let (gx, gz) = ((n % w) as f32 / ratio as f32, (n / w) as f32 / ratio as f32);
-            let (i, j) = ((gx as usize).min(cw - 2), (gz as usize).min(ch - 2));
-            let (u, v) = (gx - i as f32, gz - j as f32);
-            let c = |i: usize, j: usize| coarse[j * cw + i];
-            (c(i, j) * (1.0 - u) + c(i + 1, j) * u) * (1.0 - v) + (c(i, j + 1) * (1.0 - u) + c(i + 1, j + 1) * u) * v
-        })
-        .collect();
-    // Adoucit les arêtes de la grille grossière
-    for _ in 0..6 {
+/// Versants réels, au pas du terrain du jeu.
+fn hillside(survey: &Survey, (w, h): (usize, usize)) -> Vec<f32> {
+    let origin = vec2(W as f32, H as f32) * -0.5;
+    let mut fine: Vec<f32> =
+        (0..w * h).map(|n| survey.height(origin + vec2((n % w) as f32, (n / w) as f32) * CELL)).collect();
+    // Adoucit les arêtes de la grille d'origine
+    for _ in 0..4 {
         let old = fine.clone();
         for j in 1..h - 1 {
             for i in 1..w - 1 {
@@ -190,7 +144,6 @@ fn hillside(line: &[Vec2], y: &[f32]) -> Vec<f32> {
     }
     fine
 }
-
 /// Décor en cours de construction, rangé par texture.
 #[derive(Default)]
 pub struct Decor {
@@ -275,14 +228,15 @@ fn roadside(decor: &mut Decor, boxes: &mut Vec<Obb>, a: Vec3, b: Vec3, inward: V
 }
 
 pub fn build() -> Track {
-    let line = centerline();
-    let y = profile(line.len());
+    let survey = Survey::load();
+    let line = centerline(&survey.road);
+    let y = profile(&survey, &line);
     let last = line.len() - 1;
     assert!(line.len() < 8192, "abscisse codée sur 8192 m");
 
     // Relief : versants au loin, plateforme de la route au plus près
     let size = (W / CELL as usize + 1, H / CELL as usize + 1);
-    let mut heights = hillside(&line, &y);
+    let mut heights = hillside(&survey, size);
     for (n, (d, i)) in nearest(&line, size, CELL, 0.0, 26.0).into_iter().enumerate() {
         if d == f32::MAX {
             continue;
@@ -432,16 +386,23 @@ mod tests {
 
     #[test]
     fn road_is_smooth_wide_enough_and_never_crosses_itself() {
-        let line = centerline();
+        let line = centerline(&Survey::load().road);
         println!("{} m, dénivelé {} m", line.len(), TOUGE.line[0].y - TOUGE.line[line.len() - 1].y);
         assert!((5000..8000).contains(&line.len()));
+        let mut closest = (f32::MAX, 0, 0);
         for i in (4..line.len() - 4).step_by(2) {
             let turn = (line[i] - line[i - 4]).angle_between(line[i + 4] - line[i]).abs();
             assert!(turn < 4.0 / 10.0, "virage trop serré à {i} : {turn}");
             for j in (i + 80..line.len()).step_by(4) {
-                assert!(line[i].distance(line[j]) > 24.0, "{i} et {j} trop proches");
+                let gap = line[i].distance(line[j]);
+                if gap < closest.0 {
+                    closest = (gap, i, j);
+                }
             }
         }
+        // Place pour les deux chaussées, leurs rails et le talus
+        println!("portions les plus proches : {closest:?}");
+        assert!(closest.0 > 18.0, "{closest:?}");
     }
 
     #[test]

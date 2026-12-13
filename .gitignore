@@ -5,3 +5,5 @@ __pycache__/
 # Régénérés par tools/build_cars.py et build_garage.py ; contiennent des chemins locaux
 *.blend
 *.blend1
+# Téléchargés par tools/build_haruna.py
+/tools/data/haruna/
