@@ -174,7 +174,7 @@ impl Audio {
                 (1.0 / (1.0 + (away.length() / 9.0).powi(2)), away.normalize_or_zero().dot(at.right) * 0.7)
             };
             // Le boxer atmosphérique sonne plus aigu et moins fort que les turbos.
-            let (tone, level) = if SPECS[car.model as usize].turbo { (1.0, 0.75) } else { (1.12, 0.62) };
+            let (tone, level) = if SPECS[car.model as usize].boost > 0.0 { (1.0, 0.75) } else { (1.12, 0.62) };
             let mix = engine_mix(car.rpm);
             for ((s, (_, nominal)), share) in voice.engine.iter_mut().zip(ENGINE).zip(mix) {
                 s.set_volume(db(share.sqrt() * level * gain * (0.45 + 0.55 * voice.load) * engine), tween(40));

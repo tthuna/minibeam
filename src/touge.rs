@@ -23,11 +23,12 @@ const VERGE: f32 = 1.1;
 const START: usize = 95;
 
 /// Textures du décor, voir SCENERY dans render.rs.
-const CONCRETE: u32 = 0;
-const PLAIN: u32 = 2;
+pub const CONCRETE: u32 = 0;
+pub const PLAIN: u32 = 2;
+pub const SEATS: u32 = 3;
 const TREES: u32 = 5;
 
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -100,10 +101,10 @@ fn profile(survey: &Survey, line: &[Vec2]) -> Vec<f32> {
     smooth(&mut y, 900);
     y
 }
-/// Point de la route le plus proche (distance, indice) de chaque nœud d'une grille, dans la limite de `reach`.
-fn nearest(line: &[Vec2], (w, h): (usize, usize), step: f32, shift: f32, reach: f32) -> Vec<(f32, usize)> {
+
+/// Point de la route le plus proche (distance, indice) de chaque nœud d'une grille partant d'`origin`, dans la limite de `reach`.
+pub fn nearest(line: &[Vec2], origin: Vec2, (w, h): (usize, usize), step: f32, reach: f32) -> Vec<(f32, usize)> {
     let mut out = vec![(f32::MAX, 0); w * h];
-    let origin = vec2(W as f32, H as f32) * -0.5 + shift;
     for (i, p) in line.iter().enumerate() {
         let q = (*p - origin) / step;
         let r = reach / step;
@@ -152,7 +153,7 @@ pub struct Decor {
 
 impl Decor {
     /// Quadrilatère : 4 sommets, indices ajoutés à l'envoi vers la carte graphique.
-    fn quad(&mut self, texture: u32, p: [Vec3; 4], n: [Vec3; 4], uv: [(f32, f32); 4], color: [f32; 3], material: u8) {
+    pub fn quad(&mut self, texture: u32, p: [Vec3; 4], n: [Vec3; 4], uv: [(f32, f32); 4], color: [f32; 3], material: u8) {
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
         let out = self.groups.entry(texture).or_default();
         for k in 0..4 {
@@ -166,12 +167,12 @@ impl Decor {
         }
     }
 
-    fn plain(&mut self, p: [Vec3; 4], n: Vec3, color: [f32; 3], material: u8) {
+    pub fn plain(&mut self, p: [Vec3; 4], n: Vec3, color: [f32; 3], material: u8) {
         self.quad(PLAIN, p, [n; 4], [(0.0, 0.0); 4], color, material);
     }
 
     /// Boîte centrée en `c`, de demi-tailles `half`, tournée de `yaw`.
-    fn block(&mut self, c: Vec3, half: Vec3, yaw: f32, color: [f32; 3], material: u8) {
+    pub fn block(&mut self, c: Vec3, half: Vec3, yaw: f32, color: [f32; 3], material: u8) {
         let rot = Mat3::from_rotation_y(yaw);
         for axis in 0..3 {
             for sign in [-1.0, 1.0] {
@@ -185,7 +186,7 @@ impl Decor {
     }
 
     /// Deux plans croisés ; normales en éventail pour que le feuillage s'éclaire comme un volume.
-    fn tree(&mut self, foot: Vec3, size: f32, kind: f32, yaw: f32, tint: [f32; 3]) {
+    pub fn tree(&mut self, foot: Vec3, size: f32, kind: f32, yaw: f32, tint: [f32; 3]) {
         for a in [yaw, yaw + PI / 2.0] {
             let side = vec3(a.cos(), 0.0, a.sin()) * size / 2.0;
             let p = [foot - side, foot + side, foot + side + Vec3::Y * size, foot - side + Vec3::Y * size];
@@ -197,7 +198,7 @@ impl Decor {
 }
 
 /// Boîte de collision longue et fine entre deux points au sol.
-fn barrier(a: Vec3, b: Vec3, height: f32, thick: f32) -> Obb {
+pub fn barrier(a: Vec3, b: Vec3, height: f32, thick: f32) -> Obb {
     let d = b - a;
     let (low, high) = (a.y.min(b.y) - 0.5, a.y.max(b.y) + height);
     let middle = vec3((a.x + b.x) / 2.0, (low + high) / 2.0, (a.z + b.z) / 2.0);
@@ -206,7 +207,7 @@ fn barrier(a: Vec3, b: Vec3, height: f32, thick: f32) -> Obb {
 }
 
 /// Glissière à deux ondes, ou muret de béton quand la montagne monte derrière.
-fn roadside(decor: &mut Decor, boxes: &mut Vec<Obb>, a: Vec3, b: Vec3, inward: Vec3, uphill: bool) {
+pub fn roadside(decor: &mut Decor, boxes: &mut Vec<Obb>, a: Vec3, b: Vec3, inward: Vec3, uphill: bool) {
     if uphill {
         let (top, back) = (Vec3::Y * 1.1, -inward * 0.35);
         let uv = |v: f32| [(0.0, v), (1.0, v), (1.0, 0.0), (0.0, 0.0)];
@@ -237,7 +238,7 @@ pub fn build() -> Track {
     // Relief : versants au loin, plateforme de la route au plus près
     let size = (W / CELL as usize + 1, H / CELL as usize + 1);
     let mut heights = hillside(&survey, size);
-    for (n, (d, i)) in nearest(&line, size, CELL, 0.0, 26.0).into_iter().enumerate() {
+    for (n, (d, i)) in nearest(&line, vec2(W as f32, H as f32) * -0.5, size, CELL, 26.0).into_iter().enumerate() {
         if d == f32::MAX {
             continue;
         }
@@ -254,7 +255,7 @@ pub fn build() -> Track {
     }
 
     // Cartes de surface, même codage que build_track.py
-    let near = nearest(&line, (W, H), 1.0, 0.5, 32.0);
+    let near = nearest(&line, vec2(W as f32, H as f32) * -0.5 + 0.5, (W, H), 1.0, 32.0);
     let (mut surface, mut along) = (Vec::with_capacity(W * H * 4), Vec::with_capacity(W * H * 4));
     let coded = |v: f32| ((v.clamp(0.0, 1.0) * 65535.0) as u16).to_be_bytes();
     for (n, &(d, i)) in near.iter().enumerate() {
@@ -374,6 +375,7 @@ pub fn build() -> Track {
         })
         .collect();
     track.line = line.iter().zip(&y).map(|(p, y)| vec3(p.x, *y, p.y)).collect();
+    track.mountain = true;
     track.boxes = boxes;
     track.decor = Some(decor);
     track

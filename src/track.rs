@@ -9,13 +9,24 @@ use std::sync::LazyLock;
 
 pub static TRACK: LazyLock<Track> = LazyLock::new(Track::load);
 pub static TOUGE: LazyLock<Track> = LazyLock::new(crate::touge::build);
+pub static SPA: LazyLock<Track> = LazyLock::new(crate::circuit::spa);
+pub static MONTREAL: LazyLock<Track> = LazyLock::new(crate::circuit::montreal);
 
 /// Nom et description de chaque circuit ; l'indice circule sur le réseau.
-pub const MAPS: [(&str, &str); 2] =
-    [("Magny-Cours", "Circuit de Nevers Magny-Cours"), ("Mont Haruna", "Route 33 du mont Haruna, Japon")];
+pub const MAPS: [(&str, &str); 4] = [
+    ("Magny-Cours", "Circuit de Nevers Magny-Cours"),
+    ("Mont Haruna", "Route 33 du mont Haruna, Japon"),
+    ("Spa-Francorchamps", "Circuit de Spa-Francorchamps, Belgique"),
+    ("Montréal 1988", "Circuit Gilles-Villeneuve, tracé de 1988"),
+];
 
 pub fn get(map: u8) -> &'static Track {
-    if map == 0 { &TRACK } else { &TOUGE }
+    match map {
+        0 => &TRACK,
+        1 => &TOUGE,
+        2 => &SPA,
+        _ => &MONTREAL,
+    }
 }
 
 /// Circuit affiché par ce joueur : celui de l'hôte.
@@ -67,8 +78,12 @@ pub struct Track {
     pub grid: Vec<(Vec3, f32)>,
     /// Abscisse de la ligne de départ, en mètres.
     pub start: f32,
-    /// Col de montagne : milieu de la route, un point par mètre (vide à Magny-Cours).
+    /// Milieu de la route, un point par mètre (vide à Magny-Cours : voir `outline`).
     pub line: Vec<Vec3>,
+    /// Tracé simplifié pour la mini-carte.
+    pub outline: Vec<Vec3>,
+    /// Route de montagne ouverte, et non circuit fermé.
+    pub mountain: bool,
     pub decor: Option<crate::touge::Decor>,
 }
 
@@ -89,7 +104,7 @@ impl Track {
         let grid = take(8 * 4).chunks_exact(4).map(|g| (vec3(g[0], g[1], g[2]), g[3])).collect();
         let start = take(1)[0];
         let image = |png: &[u8]| Image::from_file_with_format(png, None).expect("carte de surface").bytes;
-        Track {
+        let mut track = Track {
             size: (size[0], size[1]),
             cell,
             heights,
@@ -99,10 +114,17 @@ impl Track {
             grid,
             start,
             ..Default::default()
-        }
+        };
+        track.outline = track.centerline().into_iter().step_by(8).collect();
+        track
     }
 
-    /// Au col, une voiture sortie de la route ne peut pas remonter : où la reposer, et dans quel sens.
+    /// Points du tracé à dessiner sur la mini-carte, et espacement à garder entre eux.
+    pub fn path(&self) -> (&[Vec3], usize) {
+        if self.line.is_empty() { (&self.outline, 1) } else { (&self.line, 8) }
+    }
+
+    /// Au col et sur les circuits calculés, une voiture sortie de la route ne peut pas toujours remonter : où la reposer, et dans quel sens.
     pub fn rescue(&self, at: Vec3) -> Option<(Vec3, f32)> {
         let gap = |p: &Vec3| p.distance_squared(at);
         let i = (0..self.line.len()).min_by(|a, b| gap(&self.line[*a]).total_cmp(&gap(&self.line[*b])))?;
@@ -115,8 +137,7 @@ impl Track {
         Box::leak(Box::new(Track { boxes, ..Default::default() }))
     }
 
-    /// Milieu de la piste, un point par mètre dans le sens de la course.
-    #[cfg(test)]
+    /// Milieu de la piste relu dans les cartes, un point par mètre dans le sens de la course.
     pub fn centerline(&self) -> Vec<Vec3> {
         let (hx, hz) = self.half();
         let mut line = std::collections::BTreeMap::new();

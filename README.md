@@ -1,6 +1,6 @@
 # MiniBeam
 
-Petit jeu de voitures à carrosserie déformable, en multijoueur, sur le circuit de Nevers Magny-Cours et sur la route 33 du mont Haruna, au Japon. Windows 10 ou 11.
+Petit jeu de voitures à carrosserie déformable, en multijoueur, sur quatre tracés : Nevers Magny-Cours, la route 33 du mont Haruna, Spa-Francorchamps et Montréal tel qu'en 1988. Vingt et une voitures, de la Renault Super 5 GT Turbo à la Ferrari F40. Windows 10 ou 11.
 
 **[Télécharger le lanceur](https://github.com/tthuna/minibeam/releases/latest/download/MiniBeam-Launcher.exe)** : il installe le jeu et le garde à jour.
 
@@ -10,22 +10,30 @@ Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte cho
 
 ## Commandes
 
-Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `Échap` pour le menu.
+Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `C` pour changer de vue (poursuite, capot, devant la grille), `Échap` pour le menu.
 
 Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte un rapport et `A` rétrograde ; la marche arrière reste sur la touche de frein, à l'arrêt.
+
+On y choisit aussi :
+
+- **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar.
+- **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.
+- **Antiblocage (ABS)** : coupé, un frein gardé enfoncé bloque les roues ; il faut freiner par impulsions.
 
 ## Circuits
 
 La ligne **Circuit** du menu choisit où se joue la partie hébergée ; les joueurs qui la rejoignent suivent l'hôte. Au mont Haruna, réparer une voiture tombée en contrebas la repose sur la route.
 
+Montréal 1988 est reconstitué à partir du tracé actuel : les virages modifiés depuis sont approximatifs.
+
 ## Développement
 
 Il faut [Rust](https://rustup.rs). `cargo run` lance le jeu, `cargo run --bin launcher` le lanceur, `cargo test` les tests.
 
-Les scripts de `tools/` fabriquent circuit, textures, voitures (Blender 5.2) et sons ; leurs résultats sont déjà dans `assets/`.
+Les scripts de `tools/` fabriquent circuit, textures, voitures (Blender) et sons ; leurs résultats sont déjà dans `assets/`.
 
 ## Crédits
 
-Tracé : © contributeurs OpenStreetMap (ODbL). Relief : IGN RGE ALTI (Licence Ouverte) et tuiles altimétriques de la GSI (Geospatial Information Authority of Japan), adaptées. Textures et ciel : Poly Haven (CC0). Police : Barlow Condensed (OFL). Sons : ElevenLabs.
+Tracé : © contributeurs OpenStreetMap (ODbL). Relief : IGN RGE ALTI (Licence Ouverte) et tuiles altimétriques de la GSI (Geospatial Information Authority of Japan), adaptées ; EU-DEM, produit avec le financement de l'Union européenne (Copernicus), adapté. Textures et ciel : Poly Haven (CC0). Police : Barlow Condensed (OFL). Sons : ElevenLabs.
 
 Projet de fan, sans lien avec les constructeurs automobiles ni le circuit.

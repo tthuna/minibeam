@@ -2,6 +2,7 @@
 
 use crate::audio::{Audio, Sound, VOLUMES};
 use crate::controls::{Controls, ACTIONS};
+use crate::hud::{Prefs, GAUGES, VIEWS};
 use crate::net;
 use crate::physics::{rest_nodes, Look, NODES, POINTS, SPECS};
 use crate::render::{CarView, Renderer, Scene, PAINTS, WHEELS};
@@ -21,6 +22,7 @@ pub struct App {
     pub look: Look,
     pub fullscreen: bool,
     pub controls: Controls,
+    pub prefs: Prefs,
     /// Circuit des parties hébergées, indice dans MAPS.
     pub map: u8,
 }
@@ -46,6 +48,14 @@ pub fn load_look() -> Look {
     parse_look(&load("garage.txt"))
 }
 
+pub fn load_prefs() -> Prefs {
+    Prefs::parse(&load("conduite.txt"))
+}
+
+pub fn save_prefs(prefs: &Prefs) {
+    save("conduite.txt", prefs.save());
+}
+
 pub fn load_map() -> u8 {
     load("circuit.txt").trim().parse().ok().filter(|m| (*m as usize) < MAPS.len()).unwrap_or(0)
 }
@@ -59,7 +69,11 @@ fn parse_look(text: &str) -> Look {
 /// Lignes de la page Options qui suivent les volumes.
 const FULLSCREEN: usize = VOLUMES.len();
 const GEARBOX: usize = FULLSCREEN + 1;
-const KEYS: usize = GEARBOX + 1;
+const TCS: usize = GEARBOX + 1;
+const ABS: usize = TCS + 1;
+const GAUGE: usize = ABS + 1;
+const VIEW: usize = GAUGE + 1;
+const KEYS: usize = VIEW + 1;
 
 /// Volumes, plein écran, puis boîte et touches (absentes des fichiers d'avant la 0.5).
 fn parse_settings(text: &str) -> ([u8; VOLUMES.len()], bool, Controls) {
@@ -84,6 +98,16 @@ impl App {
         } else if row == GEARBOX {
             self.controls.manual = !self.controls.manual;
             self.audio.play(Sound::Shift, 0.5);
+        } else if (TCS..=VIEW).contains(&row) {
+            let cycle = |v: &mut u8, n: usize| *v = (*v as i32 + step).rem_euclid(n as i32) as u8;
+            match row {
+                TCS => self.prefs.tcs = !self.prefs.tcs,
+                ABS => self.prefs.abs = !self.prefs.abs,
+                GAUGE => cycle(&mut self.prefs.gauge, GAUGES.len()),
+                _ => cycle(&mut self.prefs.view, VIEWS.len()),
+            }
+            save_prefs(&self.prefs);
+            self.audio.play(Sound::Click, 0.6);
         } else {
             self.fullscreen = !self.fullscreen;
             set_fullscreen(self.fullscreen);
@@ -132,7 +156,7 @@ fn showroom(look: Look, yaw: f32) -> CarView {
         vec3(side, -0.022, if i < 2 { -1.3 } else { 1.3 })
     };
     let points: [Vec3; POINTS] = std::array::from_fn(|i| rot * if i < NODES { rest[i] } else { wheel(i - NODES) });
-    CarView { points, steer: 0.35, spin: 0.0, look, brake: false }
+    CarView { points, steer: 0.35, spin: [0.0; 4], look, brake: false }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -236,6 +260,10 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 l.extend([
                     ("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())),
                     ("Boîte de vitesses".into(), Some(if app.controls.manual { "Manuelle" } else { "Automatique" }.into())),
+                    ("Antipatinage (TCS)".into(), Some(if app.prefs.tcs { "Activé" } else { "Coupé" }.into())),
+                    ("Antiblocage (ABS)".into(), Some(if app.prefs.abs { "Activé" } else { "Coupé" }.into())),
+                    ("Compteurs".into(), Some(GAUGES[app.prefs.gauge as usize].into())),
+                    ("Vue".into(), Some(VIEWS[app.prefs.view as usize].into())),
                     plain("Touches"),
                     plain("Retour"),
                 ]);
@@ -259,12 +287,15 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             Page::Garage => {
                 let drive = match spec.front {
                     0.0 => "Propulsion",
+                    1.0 => "Traction",
                     _ => "Intégrale",
                 };
                 ui.text(&ui.medium, spec.about, (50.0, 452.0), 21.0, 0.0, YELLOW);
-                stat(ui, 488.0, "Puissance", &format!("{:.0} ch", spec.power / 735.5), spec.power / 250_000.0);
-                stat(ui, 526.0, "Adhérence", &format!("{:.0} %", spec.grip * 100.0), spec.grip / 1.1);
-                stat(ui, 564.0, "Transmission", drive, if spec.front > 0.0 { 1.0 } else { 0.5 });
+                stat(ui, 488.0, "Puissance", &format!("{:.0} ch", spec.power / 735.5), spec.power / 352_000.0);
+                stat(ui, 526.0, "Adhérence", &format!("{:.0} %", spec.grip * 100.0), spec.grip / 1.12);
+                let breath = if spec.boost > 0.0 { format!("{:.1} bar", spec.boost).replace('.', ",") } else { "Atmosphérique".into() };
+                stat(ui, 602.0, "Turbo", &breath, spec.boost / 1.5);
+                stat(ui, 564.0, "Transmission", drive, if spec.front > 0.0 && spec.front < 1.0 { 1.0 } else { 0.5 });
             }
             Page::Keys => {
                 let hint = if waiting.is_some() { "Échap : annuler" } else { "Entrée ou clic pour changer une touche" };
@@ -277,7 +308,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
         }
         ui.text(&ui.medium, &error, (50.0, 625.0), 20.0, 0.0, Color::new(1.0, 0.45, 0.4, 1.0));
         ui.text(&ui.medium, concat!("Flèches + Entrée, ou souris  ·  version ", env!("CARGO_PKG_VERSION")), (50.0, 672.0), 17.0, 0.0, DIM);
-        ui.text(&ui.medium, "Tracé © contributeurs OpenStreetMap  ·  relief IGN et GSI  ·  textures Poly Haven", (50.0, 694.0), 14.0, 0.0, DIM);
+        ui.text(&ui.medium, "Tracé © contributeurs OpenStreetMap  ·  relief IGN, GSI et EU-DEM  ·  textures Poly Haven", (50.0, 694.0), 14.0, 0.0, DIM);
 
         if let Some(action) = waiting {
             // La touche choisie ne doit pas agir aussi sur le menu.

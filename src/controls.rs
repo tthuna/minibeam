@@ -5,7 +5,7 @@ use macroquad::prelude::{is_key_down, is_key_pressed, KeyCode};
 
 /// Nom de chaque action et touche par défaut.
 /// miniquad lit la position physique : W/A/Q sont les touches Z/Q/A d'un clavier AZERTY.
-pub const ACTIONS: [(&str, KeyCode); 8] = [
+pub const ACTIONS: [(&str, KeyCode); 9] = [
     ("Accélérer", KeyCode::W),
     ("Freiner / reculer", KeyCode::S),
     ("Gauche", KeyCode::A),
@@ -14,11 +14,13 @@ pub const ACTIONS: [(&str, KeyCode); 8] = [
     ("Réparer", KeyCode::R),
     ("Rapport supérieur", KeyCode::E),
     ("Rapport inférieur", KeyCode::Q),
+    ("Changer de vue", KeyCode::C),
 ];
 /// Bits envoyés à l'hôte pour les premières actions ; les rapports sont gérés à part.
 const BITS: [u8; 6] = [THROTTLE, BRAKE, LEFT, RIGHT, HANDBRAKE, RESET];
 const UP: usize = 6;
 const DOWN: usize = 7;
+const VIEW: usize = 8;
 
 /// Les flèches conduisent aussi, tant qu'elles ne servent pas à autre chose.
 const ARROWS: [(KeyCode, u8); 4] =
@@ -119,11 +121,12 @@ impl Controls {
     /// Boîte manuelle puis code de chaque touche ; touches par défaut si l'une est inconnue ou en double.
     pub fn parse(mut numbers: impl Iterator<Item = Option<u16>>) -> Self {
         let mut c = Controls { manual: numbers.next().flatten() == Some(1), ..Default::default() };
-        let mut read = || {
-            let code = numbers.next().flatten()?;
-            KEYS.iter().find(|k| k.0 as u16 == code).map(|k| k.0)
+        // Une action ajoutée depuis l'enregistrement n'a pas de code : elle prend sa touche par défaut.
+        let mut read = |default: KeyCode| match numbers.next() {
+            None => Some(default),
+            Some(code) => KEYS.iter().find(|k| Some(k.0 as u16) == code).map(|k| k.0),
         };
-        let keys = [(); ACTIONS.len()].map(|_| read());
+        let keys = ACTIONS.map(|a| read(a.1));
         let valid = keys.iter().enumerate().all(|(i, k)| k.is_some() && !keys[..i].contains(k));
         if valid {
             c.keys = keys.map(|k| k.unwrap());
@@ -170,12 +173,16 @@ impl Controls {
         is_key_pressed(self.keys[UP]) as i32 - is_key_pressed(self.keys[DOWN]) as i32
     }
 
+    pub fn next_view(&self) -> bool {
+        is_key_pressed(self.keys[VIEW])
+    }
+
     /// Rappel des touches, affiché en début de partie.
     pub fn help(&self) -> Vec<String> {
         let n = |i: usize| self.name(i);
         let mut lines = vec![format!(
-            "{} {} {} {} : conduire    {} : frein à main    {} : réparer    Échap : menu",
-            n(0), n(2), n(1), n(3), n(4), n(5)
+            "{} {} {} {} : conduire    {} : frein à main    {} : réparer    {} : changer de vue    Échap : menu",
+            n(0), n(2), n(1), n(3), n(4), n(5), n(VIEW)
         )];
         if self.manual {
             lines.push(format!("Boîte manuelle    {} : rapport supérieur    {} : rapport inférieur", n(UP), n(DOWN)));
@@ -206,6 +213,10 @@ mod tests {
         assert_eq!(parse(&c.save()), c);
         assert_eq!(parse(""), Controls::default());
         assert_eq!(parse("1 87 87 87"), Controls { manual: true, ..Default::default() });
+        // Fichier d'avant l'ajout de « Changer de vue » : les touches choisies sont gardées.
+        let old = c.save();
+        let old = old.rsplit_once(' ').unwrap().0;
+        assert_eq!(parse(old), c);
     }
 
     #[test]

@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod circuit;
 mod controls;
 #[cfg(debug_assertions)]
 mod dev;
 mod effects;
+mod hud;
 mod menu;
 mod net;
 mod physics;
@@ -30,17 +32,27 @@ use ui::{Ui, YELLOW};
 /// Retard d'affichage, en ticks, pour absorber la gigue réseau.
 const DELAY: f64 = 2.0;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Slip {
+    None,
+    Locked,
+    Spinning,
+}
+
 /// Historique d'une voiture reçue du réseau.
 #[derive(Default)]
 struct Replay {
     snaps: VecDeque<Snapshot>,
-    spin: f32,
+    spin: [f32; 4],
     speed: f32,
     rpm: f32,
     gear: usize,
     /// Rapport choisi par le joueur ; 0 en boîte automatique.
     manual: u8,
     throttle: bool,
+    keys: u8,
+    limits: u8,
+    boost: f32,
     /// Violence du dernier choc, en m/s perdus d'un tick à l'autre ; remis à zéro une fois joué.
     impact: f32,
     wheels: [Vec3; 4],
@@ -86,11 +98,21 @@ impl Replay {
             self.speed = moved.dot(forward(&b.points)) / (span * TICK);
             self.wheels = std::array::from_fn(|w| velocity(a, b, |s| s.points[NODES + w]));
         }
-        self.spin += self.speed * dt / WHEEL_RADIUS;
+        (self.keys, self.limits, self.boost) = (b.keys, b.limits, b.boost);
+        for w in 0..4 {
+            let rolling = match self.wheelslip(w) {
+                Slip::None => self.speed,
+                Slip::Locked => 0.0,
+                Slip::Spinning => self.speed + 12.0,
+            };
+            self.spin[w] += rolling * dt / WHEEL_RADIUS;
+        }
         self.throttle = b.keys & THROTTLE != 0;
         let launch = if self.throttle && self.speed.abs() < 5.0 { 3200.0 } else { 0.0 };
         self.manual = b.gear;
-        let target = drivetrain(self.speed, b.gear).1.max(launch);
+        // Roues qui patinent : le moteur s'emballe.
+        let flare = if (0..4).any(|w| self.wheelslip(w) == Slip::Spinning) { 1500.0 } else { 0.0 };
+        let target = (drivetrain(self.speed, b.gear).1 + flare).max(launch).min(REDLINE);
         self.rpm += (target - self.rpm) * (dt * 12.0).min(1.0);
         self.rpm = self.rpm.max(900.0);
         Some(CarView {
@@ -102,9 +124,19 @@ impl Replay {
         })
     }
 
+    /// Une roue bloquée ou qui patine, quand l'aide correspondante est coupée.
+    fn wheelslip(&self, w: usize) -> Slip {
+        if (self.keys & NO_ABS != 0 && self.limits & 1 << w != 0) || (self.keys & HANDBRAKE != 0 && w < 2) {
+            Slip::Locked
+        } else if self.keys & NO_TCS != 0 && self.limits & 16 << w != 0 {
+            Slip::Spinning
+        } else {
+            Slip::None
+        }
+    }
+
     /// Roues au contact du sol, avec leur glissement.
     fn contacts(&self, id: usize, view: &CarView) -> Vec<Contact> {
-        let handbrake = self.snaps.front().is_some_and(|s| s.keys & HANDBRAKE != 0);
         (0..4)
             .filter_map(|w| {
                 let center = view.points[NODES + w];
@@ -115,7 +147,11 @@ impl Replay {
                 let (fwd, up) = wheel_frame(&view.points, w, view.steer);
                 let v = self.wheels[w];
                 let sideways = v.dot(up.cross(fwd)).abs();
-                let locked = if handbrake && w < 2 { (v.length() / 8.0).min(1.0) } else { 0.0 };
+                let locked = match self.wheelslip(w) {
+                    Slip::None => 0.0,
+                    Slip::Locked => (v.length() / 8.0).min(1.0),
+                    Slip::Spinning => 0.75,
+                };
                 let slip = ((sideways - 1.2) / 4.0).clamp(0.0, 1.0).max(locked);
                 let surface = track::current().surface(center.x, center.z);
                 Some(Contact { car: id, wheel: w, center, velocity: v, slip, surface })
@@ -132,29 +168,20 @@ fn read_keys(controls: &Controls) -> u8 {
     controls.held()
 }
 
-/// Compte-tours, rapport et vitesse, en bas à droite.
-fn dashboard(ui: &Ui, me: &Replay) {
-    let k = Ui::scale();
-    let (cx, cy, r) = (screen_width() / k - 130.0, screen_height() / k - 115.0, 92.0);
-    draw_poly(cx * k, cy * k, 64, (r + 14.0) * k, 0.0, Color::new(0.02, 0.035, 0.07, 0.72));
-    const STEPS: usize = 48;
-    for i in 0..STEPS {
-        let part = (i as f32 + 0.5) / STEPS as f32;
-        let angle = (135.0 + 270.0 * part).to_radians();
-        let (sin, cos) = angle.sin_cos();
-        let lit = part < me.rpm / REDLINE;
-        let color = match (lit, part > 0.88) {
-            (true, true) => Color::new(1.0, 0.2, 0.15, 1.0),
-            (true, false) => YELLOW,
-            _ => Color::new(1.0, 1.0, 1.0, 0.14),
-        };
-        let (a, b) = ((r - 13.0) * k, r * k);
-        draw_line(cx * k + cos * a, cy * k + sin * a, cx * k + cos * b, cy * k + sin * b, 5.0 * k, color);
+/// Place de la caméra embarquée : œil, point visé et champ de vision. Elle suit la tôle, même pliée.
+fn onboard(p: &[Vec3; POINTS], view: u8) -> (Vec3, Vec3, f32) {
+    let f = forward(p);
+    let side = (p[node(2, 0, 2)] + p[node(2, 0, 3)] - p[node(0, 0, 2)] - p[node(0, 0, 3)]).normalize_or_zero();
+    let up = f.cross(side).normalize_or_zero();
+    if view == 1 {
+        // Au pied du pare-brise, capot dans le champ
+        let base = (p[node(1, 1, 3)] + p[node(1, 1, 4)]) * 0.5;
+        let eye = base - f * 0.05 + up * 0.46;
+        (eye, eye + f * 10.0 - up * 1.5, 1.05)
+    } else {
+        let eye = p[node(1, 0, 5)] + f * 0.30 + up * 0.22;
+        (eye, eye + f * 10.0 - up * 0.15, 1.10)
     }
-    let gear = if me.speed < -0.5 { "R".into() } else { (me.gear + 1).to_string() };
-    ui.text(&ui.bold, &format!("{:.0}", me.speed.abs() * 3.6), (cx, cy + 16.0), 66.0, 0.5, WHITE);
-    ui.text(&ui.medium, "km/h", (cx, cy + 40.0), 20.0, 0.5, Color::new(0.75, 0.8, 0.88, 1.0));
-    ui.text(&ui.bold, &gear, (cx, cy + 82.0), 40.0, 0.5, YELLOW);
 }
 
 /// Joue les sons ponctuels d'une voiture : passage de rapport, décharge du turbo, chocs.
@@ -162,14 +189,14 @@ fn one_shots(audio: &mut Audio, car: &mut Replay, model: u8, was_throttle: bool,
     let gear = drivetrain(car.speed, car.manual).0;
     // Marge de 0,5 m/s : pas de va-et-vient pile sur un changement de rapport.
     let settled = car.manual > 0 || gear_rpm(car.speed - 0.5).0 == gear_rpm(car.speed + 0.5).0;
-    let turbo = SPECS[model as usize].turbo;
+    let turbo = SPECS[model as usize].boost > 0.0;
     if gear != car.gear && settled {
         if gear > car.gear || car.manual > 0 {
             audio.play(Sound::Shift, 0.35 * gain);
         }
         car.gear = gear;
     }
-    if turbo && was_throttle && !car.throttle && car.rpm > 4200.0 {
+    if turbo && was_throttle && !car.throttle && car.boost > 0.5 {
         audio.play(Sound::Blowoff, 0.5 * gain);
     }
     if car.impact > 1.6 {
@@ -191,10 +218,16 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     let mut view_tick = 0.0f64;
     let mut eye = Vec3::splat(f32::MAX);
     let mut gear = app.controls.manual as u8;
+    let mut changed = f64::MIN; // dernier changement de vue
 
     while !is_key_pressed(KeyCode::Escape) {
         let dt = get_frame_time().min(0.1);
-        let keys = read_keys(&app.controls);
+        let keys = read_keys(&app.controls) | app.prefs.bits();
+        if app.controls.next_view() {
+            app.prefs.view = (app.prefs.view + 1) % hud::VIEWS.len() as u8;
+            menu::save_prefs(&app.prefs);
+            changed = get_time();
+        }
         if app.controls.manual {
             // Une voiture réparée repart arrêtée, donc en première.
             gear = if keys & RESET != 0 { 1 } else { shift(gear, app.controls.shift(), replays[me].speed) };
@@ -269,7 +302,15 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             }
             eye.y = eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.5);
             let sprites = effects.sprites(eye, dt);
-            let fov = 0.95 + (speed / 70.0).min(1.0) * 0.25;
+            let wide = (speed / 70.0).min(1.0) * 0.25;
+            let (eye, target, fov) = match app.prefs.view {
+                0 => (eye, target, 0.95 + wide),
+                view => {
+                    let (eye, target, fov) = onboard(p, view);
+                    // Voiture sur le toit : la caméra reste au-dessus du sol.
+                    (eye.with_y(eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.2)), target, fov + wide * 0.5)
+                }
+            };
             app.renderer.draw(&Scene { garage: false, eye, target, fov, cars: &cars, sprites: &sprites });
             let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
             app.audio.update(&sounds, &Listener { me, ear: eye, right, speed, gravel: gravel.min(1.0) }, dt);
@@ -278,8 +319,22 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
         }
 
         let (ui, k) = (&app.ui, Ui::scale());
-        let bottom = screen_height() / k;
-        dashboard(ui, &replays[me]);
+        let mine_now = &replays[me];
+        let reading = hud::Reading {
+            speed: mine_now.speed,
+            rpm: mine_now.rpm,
+            gear: mine_now.gear,
+            model: app.look.model,
+            boost: mine_now.boost,
+            throttle: mine_now.throttle,
+            active: (mine_now.limits & 15 != 0, mine_now.limits >> 4 != 0),
+        };
+        hud::dashboard(ui, &app.prefs, &reading);
+        hud::minimap(track::current(), &cars, mine);
+        if get_time() - changed < 1.5 {
+            let name = format!("Vue : {}", hud::VIEWS[app.prefs.view as usize]);
+            ui.text(&ui.bold, &name, (screen_width() / k / 2.0, 80.0), 30.0, 0.5, YELLOW);
+        }
         if cars.len() > 1 {
             ui.text(&ui.medium, &format!("{} joueurs", cars.len()), (26.0, 40.0), 24.0, 0.0, WHITE);
         }
@@ -287,9 +342,9 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             let help = app.controls.help();
             let width = |line: &String| measure_text(line, Some(&ui.medium), (20.0 * k).round().max(1.0) as u16, 1.0).width;
             let (w, h) = (help.iter().map(width).fold(0.0, f32::max) + 24.0 * k, 10.0 + 26.0 * help.len() as f32);
-            draw_rectangle(14.0 * k, (bottom - 16.0 - h) * k, w, h * k, Color::new(0.02, 0.035, 0.07, 0.72));
-            for (i, line) in help.iter().rev().enumerate() {
-                ui.text(&ui.medium, line, (26.0, bottom - 28.0 - 26.0 * i as f32), 20.0, 0.0, WHITE);
+            draw_rectangle(14.0 * k, 96.0 * k, w, h * k, Color::new(0.02, 0.035, 0.07, 0.72));
+            for (i, line) in help.iter().enumerate() {
+                ui.text(&ui.medium, line, (26.0, 120.0 + 26.0 * i as f32), 20.0, 0.0, WHITE);
             }
         }
         if get_time() - last_packet > 1.5 {
@@ -322,7 +377,7 @@ async fn main() {
         ui.text(&ui.bold, "Chargement des circuits...", (50.0, 120.0), 46.0, 0.0, WHITE);
         next_frame().await;
     }
-    let mut app = App { renderer: Renderer::new(), audio: Audio::new(), ui, look: menu::load_look(), fullscreen: false, controls: Controls::default(), map: menu::load_map() };
+    let mut app = App { renderer: Renderer::new(), audio: Audio::new(), ui, look: menu::load_look(), fullscreen: false, controls: Controls::default(), prefs: menu::load_prefs(), map: menu::load_map() };
     net::HOST_MAP.store(app.map, std::sync::atomic::Ordering::Relaxed);
     app.load_settings();
     let mut error = String::new();

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MB5";
-/// Magie, joueur, voiture, tick, braquage, touches, rapport, circuit, apparence
-const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 3;
+const MAGIC: &[u8; 3] = b"MB6";
+/// Magie, joueur, voiture, tick, braquage, touches, rapport, circuit, apparence, roues à la limite, turbo
+const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 3 + 1 + 1;
 const SNAPSHOT_LEN: usize = HEADER + 12 + POINTS * 6;
 
 /// Circuit de la partie hébergée ici ; le changer remet tout le monde au départ.
@@ -31,6 +31,10 @@ pub struct Snapshot {
     pub gear: u8,
     pub map: u8,
     pub look: Look,
+    /// Voir Car::limits.
+    pub limits: u8,
+    /// Pression du turbo, de 0 à 1.
+    pub boost: f32,
     pub points: [Vec3; POINTS],
 }
 
@@ -41,7 +45,7 @@ fn encode(you: usize, id: usize, tick: u32, map: u8, car: &Car) -> Vec<u8> {
     out.extend([you as u8, id as u8]);
     out.extend(tick.to_le_bytes());
     out.extend(car.steer.to_le_bytes());
-    out.extend([car.keys, car.gear, map, car.look.model, car.look.paint, car.look.wheels]);
+    out.extend([car.keys, car.gear, map, car.look.model, car.look.paint, car.look.wheels, car.limits, (car.boost * 255.0) as u8]);
     for v in points[0].to_array() {
         out.extend(v.to_le_bytes());
     }
@@ -81,6 +85,8 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
         gear: b[14].min(GEARS),
         map: Some(b[15]).filter(|m| (*m as usize) < MAPS.len())?,
         look: look(&b[16..19])?,
+        limits: b[19],
+        boost: b[20] as f32 / 255.0,
         points: std::array::from_fn(|p| {
             let i = HEADER + 12 + p * 6;
             origin + vec3(mm(i), mm(i + 2), mm(i + 4))

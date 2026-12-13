@@ -4,6 +4,7 @@ use crate::physics::{center, forward, rest_nodes, wheel_frame, Look, NODES, POIN
 use crate::shaders;
 use crate::track::{self, Track, MAPS};
 use macroquad::miniquad::*;
+use std::cell::RefCell;
 use macroquad::prelude::{get_internal_gl, vec3, vec4, Color, Image, Mat3, Mat4, Vec2, Vec3, Vec4};
 
 #[repr(C)]
@@ -69,6 +70,21 @@ const CARS: [(&[u8], &[u8]); SPECS.len()] = [
     (asset!("models/skyline_r32.mesh"), asset!("models/skyline_r32.png")),
     (asset!("models/skyline_r34.mesh"), asset!("models/skyline_r34.png")),
     (asset!("models/trueno_ae86.mesh"), asset!("models/trueno_ae86.png")),
+    (asset!("models/impreza_coupe.mesh"), asset!("models/impreza_coupe.png")),
+    (asset!("models/mazda_rx7_fc3s.mesh"), asset!("models/mazda_rx7_fc3s.png")),
+    (asset!("models/mazda_rx7_fd3s.mesh"), asset!("models/mazda_rx7_fd3s.png")),
+    (asset!("models/honda_nsx.mesh"), asset!("models/honda_nsx.png")),
+    (asset!("models/nissan_180sx.mesh"), asset!("models/nissan_180sx.png")),
+    (asset!("models/nissan_sil80.mesh"), asset!("models/nissan_sil80.png")),
+    (asset!("models/citroen_bx.mesh"), asset!("models/citroen_bx.png")),
+    (asset!("models/peugeot_205.mesh"), asset!("models/peugeot_205.png")),
+    (asset!("models/renault_5.mesh"), asset!("models/renault_5.png")),
+    (asset!("models/bmw_alpina_b6.mesh"), asset!("models/bmw_alpina_b6.png")),
+    (asset!("models/volvo_240.mesh"), asset!("models/volvo_240.png")),
+    (asset!("models/volvo_240_break.mesh"), asset!("models/volvo_240_break.png")),
+    (asset!("models/mercedes_190_evo2.mesh"), asset!("models/mercedes_190_evo2.png")),
+    (asset!("models/ferrari_f40.mesh"), asset!("models/ferrari_f40.png")),
+    (asset!("models/ferrari_250_gto.mesh"), asset!("models/ferrari_250_gto.png")),
 ];
 const RIMS: [&[u8]; 3] =
     [asset!("models/jante_or.mesh"), asset!("models/jante_argent.mesh"), asset!("models/jante_blanc.mesh")];
@@ -78,7 +94,7 @@ const CAR_TEXTURE: u32 = 100;
 pub struct CarView {
     pub points: [Vec3; POINTS],
     pub steer: f32,
-    pub spin: f32,
+    pub spin: [f32; 4],
     pub look: Look,
     pub brake: bool,
 }
@@ -151,7 +167,8 @@ pub struct Renderer {
     garage: Mesh,
     screen: Mesh,
     sprites: Mesh,
-    cars: Vec<(Mesh, TextureId)>,
+    /// Voitures chargées à leur première apparition : toutes ensemble, elles rempliraient la mémoire vidéo.
+    cars: RefCell<Vec<Option<(Mesh, TextureId)>>>,
     rims: Vec<Mesh>,
 }
 
@@ -347,6 +364,12 @@ fn car_frame(p: &[Vec3; POINTS], rest: &[Vec3; NODES]) -> Mat4 {
 
 impl Renderer {
     pub fn new() -> Self {
+        // Les circuits se calculent en parallèle ; ils sont ensuite prêts pour l'envoi à la carte graphique.
+        std::thread::scope(|s| {
+            for map in 0..MAPS.len() as u8 {
+                s.spawn(move || track::get(map).size);
+            }
+        });
         let ctx: &mut dyn RenderingBackend = unsafe { get_internal_gl().quad_context };
         let solid = || PipelineParams {
             depth_test: Comparison::LessOrEqual,
@@ -419,8 +442,29 @@ impl Renderer {
                 indices: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&quads)),
                 groups: vec![],
             },
-            cars: CARS.iter().map(|(m, t)| (load_mesh(ctx, m), texture(ctx, t))).collect(),
+            cars: RefCell::new(CARS.iter().map(|_| None).collect()),
             rims: RIMS.iter().map(|m| load_mesh(ctx, m)).collect(),
+        }
+    }
+
+    /// Charge les modèles de la scène ; au-delà de MAX_LOADED, libère ceux qui n'y sont plus.
+    fn load_cars(&self, ctx: &mut dyn RenderingBackend, wanted: &[CarView]) {
+        const MAX_LOADED: usize = 10;
+        let mut cars = self.cars.borrow_mut();
+        for model in wanted.iter().map(|c| c.look.model as usize % CARS.len()) {
+            if cars[model].is_none() {
+                cars[model] = Some((load_mesh(ctx, CARS[model].0), texture(ctx, CARS[model].1)));
+            }
+        }
+        for model in 0..CARS.len() {
+            let used = wanted.iter().any(|c| c.look.model as usize % CARS.len() == model);
+            if !used && cars.iter().flatten().count() > MAX_LOADED {
+                if let Some((mesh, body)) = cars[model].take() {
+                    ctx.delete_buffer(mesh.vertices);
+                    ctx.delete_buffer(mesh.indices);
+                    ctx.delete_texture(body);
+                }
+            }
         }
     }
 
@@ -432,6 +476,7 @@ impl Renderer {
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();
         let ctx: &mut dyn RenderingBackend = gl.quad_context;
+        self.load_cars(ctx, scene.cars);
         let (w, h) = window::screen_size();
         let projection = Mat4::perspective_rh_gl(scene.fov, w / h, 0.15, 5000.0);
         let camera = projection * Mat4::look_at_rh(scene.eye, scene.target, Vec3::Y);
@@ -493,7 +538,7 @@ impl Renderer {
             let uniforms = TerrainUniforms {
                 frame: frame(camera, Mat4::IDENTITY),
                 opts: Vec4::ZERO,
-                map: vec4(hx, hz, track.start, !track.line.is_empty() as u8 as f32),
+                map: vec4(hx, hz, track.start, track.mountain as u8 as f32),
                 cars,
             };
             draw_mesh(ctx, &place.terrain, &uniforms, |_| images.clone());
@@ -547,14 +592,15 @@ impl Renderer {
             uniforms.opts = vec4(1.0, flag(car.brake), flag(shadow), 0.0);
             uniforms.paint = vec4(paint[0], paint[1], paint[2], 1.0);
             uniforms.delta = std::array::from_fn(|i| (inverse.transform_point3(car.points[i]) - rest[i]).extend(0.0));
-            let (mesh, body) = &self.cars[car.look.model as usize % self.cars.len()];
+            let cars = self.cars.borrow();
+            let Some((mesh, body)) = &cars[car.look.model as usize % CARS.len()] else { continue };
             let skin = |t| if t == CAR_TEXTURE { *body } else { self.white };
             draw_mesh(ctx, mesh, &uniforms, |t| vec![skin(t), shadow_map, envmap]);
 
             let rim = &self.rims[car.look.wheels as usize % self.rims.len()];
             for wheel in 0..4 {
                 let (fwd, up) = wheel_frame(&car.points, wheel, car.steer);
-                let (sin, cos) = car.spin.sin_cos();
+                let (sin, cos) = car.spin[wheel].sin_cos();
                 let left = up.cross(fwd);
                 let out = if wheel % 2 == 1 { left } else { -left };
                 let y = up * cos + fwd * sin;
