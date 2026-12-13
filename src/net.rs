@@ -1,7 +1,7 @@
 //! Réseau UDP. L'hôte simule tout dans un thread ; chaque joueur (hôte compris)
 //! envoie ses touches et reçoit la position des nœuds de chaque voiture.
 
-use crate::physics::{Car, Look, Sim, GEARS, POINTS, RESET, SPECS, TICK};
+use crate::physics::{Car, Look, Sim, POINTS, RESET, REVERSE, SPECS, TICK};
 use crate::track::{self, MAPS};
 use macroquad::math::{vec3, Vec3};
 use std::io::ErrorKind;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MBB";
+const MAGIC: &[u8; 3] = b"MBC";
 /// Bit ajouté au rapport quand les phares sont allumés, et au circuit quand il fait nuit.
 const LIT: u8 = 128;
 /// Bit ajouté au rapport en conduite réaliste.
@@ -96,14 +96,14 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
         tick: u32::from_le_bytes(word(5)),
         steer: float(9),
         keys: b[13],
-        gear: (b[14] & !LIT).min(GEARS),
+        gear: (b[14] & !LIT).min(REVERSE),
         lights: b[14] & LIT != 0,
         night: b[15] & LIT != 0,
         map: Some(b[15] & !LIT).filter(|m| (*m as usize) < MAPS.len())?,
         look: look(&b[16..19])?,
         limits: b[19],
         boost: b[20] as f32 / 255.0,
-        engaged: (b[21] & !LIT).min(GEARS - 1),
+        engaged: (b[21] & !LIT).min(REVERSE - 1),
         shifting: b[21] & LIT != 0,
         front_torque: b[22] as f32 / 4.0,
         points: std::array::from_fn(|p| {
@@ -187,7 +187,7 @@ fn serve(socket: UdpSocket) {
             }
             if let Some(car) = &mut sim.cars[slot] {
                 car.keys = keys;
-                car.gear = (gear & !(LIT | REAL)).min(GEARS);
+                car.gear = (gear & !(LIT | REAL)).min(REVERSE);
                 car.realistic = gear & REAL != 0;
                 car.assist = assist.min(10) as f32 / 10.0;
                 car.grip = 0.5 + grip.min(20) as f32 * 0.05;

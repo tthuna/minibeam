@@ -12,12 +12,14 @@ Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte cho
 
 Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `F` pour les phares, `C` pour changer de vue (poursuite, capot, devant la grille), `Échap` pour la pause : reprendre, régler les options ou revenir au menu. Seul, la partie s'arrête ; à plusieurs, elle continue.
 
-Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte un rapport et `A` rétrograde ; la marche arrière reste sur la touche de frein, à l'arrêt.
+Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte et `A` descend, dans l'ordre R, N, 1 à 6 ; la marche arrière s'engage presque à l'arrêt, et le frein ne fait que freiner. En automatique, garder le frein à l'arrêt fait reculer.
+
+Clic maintenu et souris tournent la caméra, la molette l'éloigne, `V` la recentre.
 
 On y choisit aussi :
 
 - **Physique** : réaliste (pneus progressifs, frein moteur, suspensions et différentiel propres à chaque voiture, répartition du couple variable sur les GT-R, volant qui contre-braque de lui-même dans une glissade) ou classique, celle des premières versions, qui part vite en dérapage. Chaque joueur a la sienne.
-- **Aide au redressement** (physique réaliste) : à 100 %, le volant contre-braque de lui-même et rattrape les glissades ; plus bas, la voiture glisse davantage et c'est au joueur de contre-braquer. Frein à main tiré, l'aide se coupe, pour lancer un drift.
+- **Aide au redressement** (physique réaliste) : à 100 %, le volant contre-braque de lui-même et rattrape les glissades ; plus bas, la voiture glisse davantage et c'est au joueur de contre-braquer. Frein à main tiré, l'aide se coupe, pour lancer un drift. En glisse, un coup de frein en contre-braquant porte le poids sur l'avant et fait basculer la voiture dans un drift de l'autre côté.
 - **Gomme des pneus** : Hard (80 % d'adhérence), Medium (100 %), Soft (115 %) ou Hyper-soft (130 %). Les pneus ne s'usent pas.
 - **Adhérence** : réglage fin de 50 à 150 %, dans les deux physiques.
 - **Rétroviseur** : affiché en haut de l'écran, ou masqué.

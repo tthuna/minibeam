@@ -1,6 +1,6 @@
 //! Affichage en course : compteurs au choix, pression du turbo, mini-carte et aides à la conduite.
 
-use crate::physics::{center, forward, NO_ABS, NO_TCS, REDLINE, SPECS};
+use crate::physics::{NEUTRAL, REVERSE, center, forward, NO_ABS, NO_TCS, REDLINE, SPECS};
 use crate::render::CarView;
 use crate::track::Track;
 use crate::ui::{Ui, DIM, YELLOW};
@@ -76,7 +76,7 @@ pub struct Reading {
     /// Vitesse en m/s, négative en marche arrière.
     pub speed: f32,
     pub rpm: f32,
-    /// Rapport engagé, 0 pour la première.
+    /// Rapport engagé, 0 pour la première ; NEUTRAL - 1 et REVERSE - 1 en manuel.
     pub gear: usize,
     pub model: u8,
     /// Pression de suralimentation, de 0 à 1.
@@ -95,7 +95,12 @@ impl Reading {
     }
 
     fn gear(&self) -> String {
-        if self.speed < -0.5 { "R".into() } else { (self.gear + 1).to_string() }
+        match self.gear as u8 + 1 {
+            NEUTRAL => "N".into(),
+            REVERSE => "R".into(),
+            _ if self.speed < -0.5 => "R".into(),
+            gear => gear.to_string(),
+        }
     }
 
     /// Pression affichée, en bars par rapport à l'air ambiant : dépression gaz fermés.
@@ -129,8 +134,9 @@ fn dial(ui: &Ui, (cx, cy): (f32, f32), r: f32, value: f32, range: (f32, f32), st
         let (a, b) = (c + dir * from * k, c + dir * r * k);
         draw_line(a.x, a.y, b.x, b.y, if major { 2.5 } else { 1.2 } * k, color);
         if major {
-            let p = vec2(cx, cy) + dir * r * 0.72;
-            ui.text(&ui.medium, &label(v), (p.x, p.y + r * 0.06), r * 0.17, 0.5, color);
+            let p = vec2(cx, cy) + dir * r * 0.70;
+            let size = (r * 0.17).max(10.0);
+            ui.text(&ui.medium, &label(v), (p.x, p.y + size * 0.35), size, 0.5, color);
         }
     }
     let dir = polar(angle(value));
@@ -151,7 +157,7 @@ fn boost_dial(ui: &Ui, at: (f32, f32), r: f32, me: &Reading) {
 /// Couple aux roues avant en kg·m, gradué jusqu'à 50 : l'instrument propre aux Skyline GT-R.
 fn torque_dial(ui: &Ui, at: (f32, f32), r: f32, me: &Reading) {
     dial(ui, at, r, me.front_torque, (0.0, TORQUE_MAX), 10.0, &|v| format!("{v:.0}"), f32::MAX);
-    ui.text(&ui.medium, "AVANT", (at.0, at.1 - r * 0.30), r * 0.20, 0.5, DIM);
+    ui.text(&ui.medium, "AVANT", (at.0, at.1 - r * 0.28), (r * 0.20).max(9.0), 0.5, DIM);
     ui.text(&ui.bold, &format!("{:.0}", me.front_torque), (at.0, at.1 + r * 0.62), r * 0.36, 0.5, YELLOW);
     ui.text(&ui.medium, "kg·m", (at.0, at.1 + r * 0.90), r * 0.24, 0.5, DIM);
 }
@@ -167,19 +173,19 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
     // Bord gauche des compteurs, où se placent les voyants
     let left = match prefs.gauge {
         1 => {
-            dial(ui, (w - 335.0, h - 118.0), 96.0, me.rpm / 1000.0, (0.0, 8.0), 1.0, &|v| format!("{v:.0}"), REDLINE / 1000.0 - 0.3);
-            ui.text(&ui.medium, "x1000 tr/min", (w - 335.0, h - 148.0), 13.0, 0.5, DIM);
-            ui.text(&ui.bold, &me.gear(), (w - 335.0, h - 42.0), 40.0, 0.5, YELLOW);
-            dial(ui, (w - 118.0, h - 118.0), 96.0, me.kmh(), (0.0, 320.0), 40.0, &|v| format!("{v:.0}"), f32::MAX);
-            ui.text(&ui.bold, &speed, (w - 118.0, h - 52.0), 30.0, 0.5, WHITE);
-            ui.text(&ui.medium, "km/h", (w - 118.0, h - 34.0), 15.0, 0.5, DIM);
+            dial(ui, (w - 262.0, h - 92.0), 70.0, me.rpm / 1000.0, (0.0, 8.0), 1.0, &|v| format!("{v:.0}"), REDLINE / 1000.0 - 0.3);
+            ui.text(&ui.medium, "x1000 tr/min", (w - 262.0, h - 113.0), 10.0, 0.5, DIM);
+            ui.text(&ui.bold, &me.gear(), (w - 262.0, h - 37.0), 30.0, 0.5, YELLOW);
+            dial(ui, (w - 94.0, h - 92.0), 70.0, me.kmh(), (0.0, 320.0), 40.0, &|v| format!("{v:.0}"), f32::MAX);
+            ui.text(&ui.bold, &speed, (w - 94.0, h - 43.0), 23.0, 0.5, WHITE);
+            ui.text(&ui.medium, "km/h", (w - 94.0, h - 30.0), 12.0, 0.5, DIM);
             if turbo {
-                boost_dial(ui, (w - 515.0, h - 76.0), 56.0, me);
+                boost_dial(ui, (w - 402.0, h - 64.0), 42.0, me);
             }
             if torque {
-                torque_dial(ui, (w - 655.0, h - 76.0), 56.0, me);
+                torque_dial(ui, (w - 512.0, h - 64.0), 42.0, me);
             }
-            w - if torque { 730.0 } else if turbo { 590.0 } else { 450.0 }
+            w - if torque { 572.0 } else if turbo { 462.0 } else { 352.0 }
         }
         2 => {
             let (x, y, width) = (w - 396.0, h - 106.0, 380.0);
@@ -253,12 +259,12 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
             ui.text(&ui.medium, "km/h", (cx, cy + 40.0), 20.0, 0.5, DIM);
             ui.text(&ui.bold, &me.gear(), (cx, cy + 82.0), 40.0, 0.5, YELLOW);
             if turbo {
-                boost_dial(ui, (w - 308.0, h - 76.0), 56.0, me);
+                boost_dial(ui, (w - 298.0, h - 64.0), 42.0, me);
             }
             if torque {
-                torque_dial(ui, (w - 448.0, h - 76.0), 56.0, me);
+                torque_dial(ui, (w - 408.0, h - 64.0), 42.0, me);
             }
-            w - if torque { 524.0 } else if turbo { 384.0 } else { 246.0 }
+            w - if torque { 468.0 } else if turbo { 358.0 } else { 246.0 }
         }
     };
     // Voyants : gris au repos, jaune quand l'aide intervient, rouge quand elle est coupée

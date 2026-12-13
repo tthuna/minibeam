@@ -5,7 +5,7 @@ use macroquad::prelude::{is_key_down, is_key_pressed, KeyCode};
 
 /// Nom de chaque action et touche par défaut.
 /// miniquad lit la position physique : W/A/Q sont les touches Z/Q/A d'un clavier AZERTY.
-pub const ACTIONS: [(&str, KeyCode); 10] = [
+pub const ACTIONS: [(&str, KeyCode); 11] = [
     ("Accélérer", KeyCode::W),
     ("Freiner / reculer", KeyCode::S),
     ("Gauche", KeyCode::A),
@@ -16,6 +16,7 @@ pub const ACTIONS: [(&str, KeyCode); 10] = [
     ("Rapport inférieur", KeyCode::Q),
     ("Changer de vue", KeyCode::C),
     ("Phares", KeyCode::F),
+    ("Recentrer la caméra", KeyCode::V),
 ];
 /// Bits envoyés à l'hôte pour les premières actions ; les rapports sont gérés à part.
 const BITS: [u8; 6] = [THROTTLE, BRAKE, LEFT, RIGHT, HANDBRAKE, RESET];
@@ -23,6 +24,7 @@ const UP: usize = 6;
 const DOWN: usize = 7;
 const VIEW: usize = 8;
 const LIGHTS: usize = 9;
+const CENTER: usize = 10;
 
 /// Les flèches conduisent aussi, tant qu'elles ne servent pas à autre chose.
 const ARROWS: [(KeyCode, u8); 4] =
@@ -189,6 +191,10 @@ impl Controls {
         is_key_pressed(self.keys[LIGHTS])
     }
 
+    pub fn recenter(&self) -> bool {
+        is_key_pressed(self.keys[CENTER])
+    }
+
     /// Rappel des touches, affiché en début de partie.
     pub fn help(&self) -> Vec<String> {
         let n = |i: usize| self.name(i);
@@ -197,8 +203,9 @@ impl Controls {
             n(0), n(2), n(1), n(3), n(4), n(5), n(VIEW), n(LIGHTS)
         )];
         if self.manual {
-            lines.push(format!("Boîte manuelle    {} : rapport supérieur    {} : rapport inférieur", n(UP), n(DOWN)));
+            lines.push(format!("Boîte manuelle : R N 1 2 3 4 5 6    {} : monter    {} : descendre", n(UP), n(DOWN)));
         }
+        lines.push(format!("Souris : clic maintenu pour tourner la caméra, molette pour l'éloigner    {} : recentrer", n(CENTER)));
         lines
     }
 }
@@ -225,9 +232,9 @@ mod tests {
         assert_eq!(parse(&c.save()), c);
         assert_eq!(parse(""), Controls::default());
         assert_eq!(parse("1 87 87 87"), Controls { manual: true, ..Default::default() });
-        // Fichier d'avant l'ajout de « Phares » : les touches choisies sont gardées.
+        // Fichier d'avant l'ajout de « Phares » et de « Recentrer » : les touches choisies sont gardées.
         let old = c.save();
-        let old = old.rsplit_once(' ').unwrap().0;
+        let old = old.rsplitn(3, ' ').last().unwrap();
         assert_eq!(parse(old), c);
         // La touche par défaut des phares servait déjà : ils en prennent une libre.
         let busy = old.replace(&(KeyCode::C as u16).to_string(), &(KeyCode::F as u16).to_string());

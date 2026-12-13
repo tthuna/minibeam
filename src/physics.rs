@@ -185,9 +185,14 @@ pub const REDLINE: f32 = 7200.0;
 /// Vitesse au régime maximal de chaque rapport, en m/s.
 const TOP: [f32; 6] = [16.0, 26.0, 37.0, 49.0, 62.0, 80.0];
 pub const GEARS: u8 = TOP.len() as u8;
+/// Point mort et marche arrière en boîte manuelle, à la suite des rapports.
+pub const NEUTRAL: u8 = GEARS + 1;
+pub const REVERSE: u8 = GEARS + 2;
+/// Vitesse maximale en marche arrière, en m/s.
+const TOP_REVERSE: f32 = 12.0;
 
-/// Durée d'un passage de rapport en boîte automatique, gaz relâchés, en secondes.
-const SHIFT_TIME: f32 = 0.28;
+/// Durée d'un passage de rapport, embrayage ouvert et gaz relâchés, en secondes.
+const SHIFT_TIME: f32 = 0.45;
 /// Glissement qui donne la tenue maximale d'un pneu en conduite réaliste, en radians (7 degrés).
 const PEAK: f32 = 0.125;
 
@@ -203,6 +208,12 @@ const SAG: f32 = CORNER * GRAVITY / 39_000.0;
 
 /// Report de la force des pneus du moyeu vers le sol, en fraction de la hauteur de caisse.
 const LEVER: f32 = 0.5;
+/// Le même report pour les forces en long, qui font plonger au freinage et cabrer à l'accélération.
+const LEVER_LONG: f32 = 0.6;
+/// Durée pendant laquelle un coup de frein en glisse laisse la voiture basculer, en secondes.
+const SWING_TIME: f32 = 0.9;
+/// Freinage minimal d'un pneu pendant ce balancement : le reste lui sert à tourner.
+const SWING_BRAKE: f32 = 0.15;
 /// Part du pneu que l'antipatinage laisse au moteur en plein virage, et pendant un drift au frein à main.
 const TCS_ROOM: (f32, f32) = (0.4, 0.6);
 
@@ -250,17 +261,34 @@ pub fn gear_rpm(speed: f32) -> (usize, f32) {
     (gear, (speed.abs() / TOP[gear] * REDLINE).clamp(950.0, REDLINE))
 }
 
-/// Comme `gear_rpm`, selon la boîte : `gear` vaut 0 en automatique, sinon le rapport choisi (1 à 6).
+/// Comme `gear_rpm`, selon la boîte : `gear` vaut 0 en automatique, sinon le rapport choisi, NEUTRAL ou REVERSE.
 pub fn drivetrain(speed: f32, gear: u8) -> (usize, f32) {
     if gear == 0 {
         return gear_rpm(speed);
+    }
+    if gear == NEUTRAL {
+        return (0, 950.0);
+    }
+    if gear == REVERSE {
+        return (0, (speed.abs() / TOP_REVERSE * REDLINE).clamp(950.0, REDLINE));
     }
     let index = (gear.min(GEARS) - 1) as usize;
     (index, (speed.abs() / TOP[index] * REDLINE).clamp(950.0, REDLINE))
 }
 
-/// Rapport manuel après une demande de changement ; refuse de rétrograder en surrégime.
+/// Rapport manuel après une demande de changement, dans l'ordre R, N, 1 à 6.
+/// Refuse de rétrograder en surrégime, et d'inverser le sens de marche en roulant.
 pub fn shift(gear: u8, step: i32, speed: f32) -> u8 {
+    const STILL: f32 = 2.0;
+    match (gear, step) {
+        (_, 0) => return gear,
+        (REVERSE, s) => return if s > 0 { NEUTRAL } else { REVERSE },
+        (NEUTRAL, s) if s < 0 => return if speed < STILL { REVERSE } else { NEUTRAL },
+        // Du point mort, en roulant : le rapport qui convient à la vitesse.
+        (NEUTRAL, _) => return if speed < -STILL { NEUTRAL } else { gear_rpm(speed).0 as u8 + 1 },
+        (1, s) if s < 0 => return NEUTRAL,
+        _ => {}
+    }
     let wanted = (gear as i32 + step).clamp(1, GEARS as i32) as u8;
     let overrev = wanted < gear && speed.abs() > TOP[wanted as usize - 1];
     if overrev { gear } else { wanted }
@@ -286,11 +314,11 @@ pub struct Car {
     wheels: [Vec3; 4],
     pub steer: f32,
     pub keys: u8,
-    /// 0 : boîte automatique ; 1 à 6 : rapport choisi par le joueur.
+    /// 0 : boîte automatique ; 1 à 6, NEUTRAL ou REVERSE : rapport choisi par le joueur.
     pub gear: u8,
-    /// Rapport réellement engagé, 0 pour la première.
+    /// Rapport réellement engagé, 0 pour la première ; en manuel, aussi NEUTRAL - 1 et REVERSE - 1.
     pub engaged: u8,
-    /// Rapport en cours d'engagement par la boîte automatique, et temps restant ; gaz coupés d'ici là.
+    /// Rapport en cours d'engagement, et temps restant ; gaz coupés d'ici là.
     next: u8,
     shifting: f32,
     /// Conduite réaliste plutôt que classique.
@@ -301,6 +329,8 @@ pub struct Car {
     pub grip: f32,
     /// Glissade lancée au frein à main : l'aide reste en retrait jusqu'à ce que la voiture soit droite.
     drifting: bool,
+    /// Temps restant pour faire basculer la voiture après un coup de frein en glisse.
+    swing: f32,
     pub look: Look,
     pub lights: bool,
     /// Pression du turbo, de 0 à 1.
@@ -311,6 +341,8 @@ pub struct Car {
     brake: f32,
     /// Enfoncement des suspensions, en mètres.
     travel: [f32; 4],
+    /// Charge de chaque roue, en newtons.
+    loads: [f32; 4],
     /// Part du couple envoyée à l'avant en ce moment.
     split: f32,
     /// Roues à la limite d'adhérence : bits 0 à 3 au freinage, 4 à 7 à l'accélération.
@@ -397,12 +429,14 @@ impl Car {
             assist: 1.0,
             grip: 1.0,
             drifting: false,
+            swing: 0.0,
             look,
             lights: false,
             boost: 0.0,
             front_torque: 0.0,
             brake: 0.0,
             travel: [SAG; 4],
+            loads: [0.0; 4],
             split: SPECS[look.model as usize].front,
             limits: 0,
         }
@@ -474,22 +508,30 @@ impl Car {
         }
     }
 
-    /// Vrai pendant un passage de rapport automatique.
+    /// Vrai pendant un passage de rapport.
     pub fn is_shifting(&self) -> bool {
         self.shifting > 0.0
     }
 
-    /// Choisit le rapport ; en automatique, l'embrayage coupe les gaz le temps du passage.
+    /// Choisit le rapport ; l'embrayage coupe les gaz le temps du passage.
     fn gearbox(&mut self, speed: f32) {
         if self.gear > 0 {
-            (self.engaged, self.shifting) = (self.gear.min(GEARS) - 1, 0.0);
-            return;
+            // Un second appui pendant le passage change sa destination, sans le rallonger.
+            self.next = self.gear.min(REVERSE) - 1;
+            if self.shifting <= 0.0 && self.next != self.engaged {
+                self.shifting = SHIFT_TIME;
+            }
+        } else if self.engaged >= GEARS {
+            self.engaged = 0; // retour en automatique depuis le point mort ou la marche arrière
         }
         if self.shifting > 0.0 {
             self.shifting -= DT;
             if self.shifting <= 0.0 {
                 self.engaged = self.next;
             }
+            return;
+        }
+        if self.gear > 0 {
             return;
         }
         // Marge en descendant : la vitesse perdue pendant un passage ne fait pas rétrograder aussitôt.
@@ -519,7 +561,11 @@ impl Car {
         };
         let (front, rear) = (course(4), course(1));
         let pulled = self.keys & HANDBRAKE != 0;
-        self.drifting = pulled || (self.drifting && rear.abs() > 0.07);
+        // Freiner en pleine glissade la prolonge : le poids passe à l'avant, et la voiture peut basculer
+        // d'un côté à l'autre. L'aide reste en retrait le temps de ce balancement.
+        let swing = self.keys & BRAKE != 0 && rear.abs() > 0.15 && input * front > 0.0;
+        self.swing = if swing { SWING_TIME } else { (self.swing - DT).max(0.0) };
+        self.drifting = pulled || (self.drifting && rear.abs() > 0.07) || self.swing > 0.0;
         let help = self.assist * if pulled { 0.0 } else if self.drifting { DRIFT_HELP } else { 1.0 };
         let wanted = if input * front > 0.0 {
             // Contre-braquer à la main donne tout l'angle que la glissade réclame.
@@ -591,8 +637,13 @@ impl Car {
             let fall = if self.is_shifting() && key(THROTTLE) { 0.8 } else { 6.0 };
             self.boost += (wanted - self.boost).clamp(-fall * DT, 2.2 * DT);
         }
-        let reversing = key(BRAKE) && !key(THROTTLE) && speed < 0.5;
-        let engine = if throttle {
+        // En boîte manuelle, le frein ne fait que freiner : la marche arrière se passe au levier.
+        let reversing = self.gear == 0 && key(BRAKE) && !key(THROTTLE) && speed < 0.5;
+        let engine = if gear == NEUTRAL {
+            0.0
+        } else if gear == REVERSE {
+            if throttle && speed > -TOP_REVERSE { -5_000.0 } else { 0.0 }
+        } else if throttle {
             // Courbe de puissance : pleine vers 6000 tr/min, creuse à bas régime
             let (index, rpm) = drivetrain(speed, gear);
             let rev = rpm / 6000.0;
@@ -610,7 +661,7 @@ impl Car {
                 power = 0.0; // rupteur : il faut passer le rapport supérieur
             }
             (power / pace).min(9_000.0)
-        } else if reversing && speed > -12.0 {
+        } else if reversing && speed > -TOP_REVERSE {
             -5_000.0
         } else if self.realistic && speed > 3.0 && !self.is_shifting() {
             // Frein moteur : plus fort sur un rapport court et à haut régime
@@ -650,6 +701,7 @@ impl Car {
             self.wheels[i] = origin - up * (dist - WHEEL_RADIUS) + outward;
             let compression = reach - dist;
             self.travel[i] = compression.max(0.0);
+            self.loads[i] = 0.0;
             if compression <= 0.0 {
                 continue;
             }
@@ -670,6 +722,7 @@ impl Car {
                 compression * 39_000.0 - 3_500.0 * rise
             };
             let load = (load + bump_stop).max(0.0);
+            self.loads[i] = load;
             let long_dir = (fwd - normal * fwd.dot(normal)).normalize_or_zero();
             let lat_dir = normal.cross(long_dir);
             let (v_long, v_lat) = (v.dot(long_dir), v.dot(lat_dir));
@@ -725,15 +778,15 @@ impl Car {
                 if braking {
                     // Juste avant le blocage, un freinage bien dosé bat légèrement l'ABS.
                     // L'ABS relâche la pression en virage, pour que la voiture tourne encore.
-                    let force = if free { self.brake.min(1.0) * 0.97 } else { (0.95 * spare).clamp(0.35, 0.9) };
+                    let force = if free { self.brake.min(1.0) * 0.97 } else { (0.95 * spare).clamp(if self.swing > 0.0 { SWING_BRAKE } else { 0.35 }, 0.9) };
                     long -= (v_long / 0.3).clamp(-1.0, 1.0) * grip * force;
                 }
                 (long_dir * long - lat_dir * hold * side).clamp_length_max(grip)
             };
             // Le pneu pousse au ras du sol, sous le moyeu : c'est ce qui fait pencher et plonger la caisse.
-            let lever = if self.realistic { LEVER } else { 0.0 };
-            self.force[hub] += tyre * (1.0 + lever) + normal * load * 0.5;
-            self.force[strut] += normal * load * 0.5 - tyre * lever;
+            let low = if self.realistic { tyre * LEVER + long_dir * tyre.dot(long_dir) * (LEVER_LONG - LEVER) } else { Vec3::ZERO };
+            self.force[hub] += tyre + low + normal * load * 0.5;
+            self.force[strut] += normal * load * 0.5 - low;
         }
         // Lissage d'un dixième de seconde, comme l'aiguille d'un manomètre
         self.front_torque += (pulled * FRONT_SHAFT - self.front_torque) * (DT * 10.0).min(1.0);
@@ -959,7 +1012,7 @@ mod tests {
 
     #[test]
     fn shifting_stays_in_range_and_refuses_overrev() {
-        assert_eq!((shift(1, -1, 0.0), shift(1, 1, 10.0), shift(6, 1, 70.0)), (1, 2, 6));
+        assert_eq!((shift(1, -1, 0.0), shift(1, 1, 10.0), shift(6, 1, 70.0)), (NEUTRAL, 2, 6));
         assert_eq!((shift(4, -1, 45.0), shift(4, -1, 30.0)), (4, 3));
         assert_eq!(drivetrain(20.0, 0), gear_rpm(20.0));
         assert!(drivetrain(20.0, 5).1 < drivetrain(20.0, 2).1);
@@ -1326,6 +1379,117 @@ mod tests {
             }
         }
         (roll, slip[0], slip[1], turned / n as f32)
+    }
+
+    /// Charge des essieux avant et arrière, en newtons.
+    fn axle_loads(c: &Car) -> (f32, f32) {
+        (c.loads[2] + c.loads[3], c.loads[0] + c.loads[1])
+    }
+
+    #[test]
+    fn braking_moves_the_weight_to_the_front() {
+        for model in [5, 2, 4, 12, 19] {
+            let mut s = sim(vec![], 1);
+            s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+            run(&mut s, 1.0);
+            let rest = axle_loads(car(&mut s, 0));
+            let c = car(&mut s, 0);
+            (c.vel, c.realistic, c.keys) = ([Vec3::Z * 30.0; NODES], true, BRAKE);
+            run(&mut s, 0.8);
+            let braking = axle_loads(car(&mut s, 0));
+            car(&mut s, 0).keys = 0;
+            run(&mut s, 0.6);
+            let after = axle_loads(car(&mut s, 0));
+            println!("{} : avant/arrière au repos {rest:.0?}, au freinage {braking:.0?}, relâché {after:.0?}", SPECS[model as usize].name);
+            let part = |l: (f32, f32)| l.0 / (l.0 + l.1);
+            assert!((0.12..0.30).contains(&(part(braking) - part(rest))));
+        }
+    }
+
+    /// Drift tenu à gauche, puis bascule à droite avec `brake` images de frein : (dérive avant, secondes pour repasser
+    /// droit, plus grande dérive de l'autre côté, secondes pour l'atteindre, dérive deux secondes après avoir tout lâché).
+    fn transition(model: u8, assist: f32, brake: u32) -> (f32, f32, f32, f32, f32) {
+        let mut s = sim(vec![], 1);
+        s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+        run(&mut s, 1.0);
+        let c = car(&mut s, 0);
+        (c.vel, c.realistic, c.assist) = ([Vec3::Z * 24.0; NODES], true, assist);
+        let signed = |c: &Car| {
+            let (f, v) = (forward(&c.pos), c.velocity());
+            f.cross(v).y.signum() * drift(c)
+        };
+        let (mut first, mut other, mut when, mut crossed, mut last) = (0.0f32, 0.0f32, 0.0, 0.0, 0.0);
+        const FLIP: u32 = 110;
+        for t in 0..FLIP + 130 {
+            let c = car(&mut s, 0);
+            let a = signed(c);
+            let soon = a.abs() + (a.abs() - last) * 18.0; // angle prévu dans 0,3 s
+            last = a.abs();
+            c.keys = match t {
+                0..24 => LEFT,
+                24..48 => LEFT | HANDBRAKE,
+                48..FLIP if soon > 30.0 => THROTTLE | RIGHT,
+                48..FLIP if soon < 20.0 => THROTTLE | LEFT,
+                48..FLIP => THROTTLE,
+                _ if t < FLIP + brake => RIGHT | BRAKE,
+                _ => RIGHT | THROTTLE,
+            };
+            if t == FLIP {
+                first = a;
+            }
+            if t > FLIP && a * first < 0.0 {
+                let now = (t - FLIP) as f32 * TICK;
+                if crossed == 0.0 {
+                    crossed = now;
+                }
+                if a.abs() > other {
+                    (other, when) = (a.abs(), now);
+                }
+            }
+            s.tick();
+        }
+        car(&mut s, 0).keys = 0;
+        run(&mut s, 2.0);
+        (first, crossed, other, when, signed(car(&mut s, 0)))
+    }
+
+    #[test]
+    fn braking_in_a_drift_swings_the_car_to_the_other_side() {
+        for name in ["AE86", "FC3S", "180SX", "BRZ", "Alpina", "R34"] {
+            let model = SPECS.iter().position(|s| s.name.contains(name)).unwrap() as u8;
+            for assist in [1.0, 0.5] {
+                let [none, tap, long] = [0, 12, 24].map(|n| transition(model, assist, n));
+                println!("bascule {name}, aide {assist} : sans frein {none:.1?}, coup bref {tap:.1?}, long {long:.1?}");
+                for t in [none, tap, long] {
+                    assert!(t.0 < 0.0 && t.1 < 0.6 && (assist < 1.0 || t.4.abs() < 5.0));
+                }
+                // Le poids porté à l'avant par le frein accentue la bascule.
+                assert!(tap.2 > none.2 && tap.2 < 75.0);
+            }
+        }
+    }
+
+    #[test]
+    fn manual_gearbox_reaches_neutral_and_reverse() {
+        assert_eq!((shift(1, -1, 0.0), shift(NEUTRAL, -1, 0.0), shift(REVERSE, -1, 0.0)), (NEUTRAL, REVERSE, REVERSE));
+        assert_eq!((shift(REVERSE, 1, -5.0), shift(NEUTRAL, 1, 0.0), shift(NEUTRAL, 1, -5.0)), (NEUTRAL, 1, NEUTRAL));
+        // Pas de marche arrière en roulant ; du point mort, le rapport adapté à la vitesse.
+        assert_eq!((shift(NEUTRAL, -1, 10.0), shift(NEUTRAL, 1, 30.0)), (NEUTRAL, 3));
+        let mut s = sim(vec![], 1);
+        run(&mut s, 1.0);
+        let mut go = |gear: u8, keys: u8, seconds: f32| {
+            let c = car(&mut s, 0);
+            (c.gear, c.keys, c.realistic) = (gear, keys, true);
+            run(&mut s, seconds);
+            car(&mut s, 0).velocity().z
+        };
+        assert!(go(1, BRAKE, 2.0).abs() < 0.1); // le frein ne fait plus reculer
+        assert!(go(NEUTRAL, THROTTLE, 2.0).abs() < 0.1);
+        let back = go(REVERSE, THROTTLE, 4.0);
+        println!("marche arrière : {back:.1} m/s");
+        assert!((-12.5..-6.0).contains(&back));
+        assert!(go(REVERSE, BRAKE, 3.0).abs() < 0.1);
+        assert!(go(1, THROTTLE, 2.0) > 5.0);
     }
 
     #[test]

@@ -41,6 +41,80 @@ enum Slip {
 }
 
 /// Historique d'une voiture reçue du réseau.
+/// Régime au ralenti, et chute du régime embrayage ouvert, en tours par minute et par seconde.
+const IDLE: f32 = 900.0;
+const COAST: f32 = 2_800.0;
+
+/// Déplacement de la caméra voulu par le joueur, à la souris.
+struct FreeCamera {
+    yaw: f32,
+    pitch: f32,
+    /// Éloignement, 1 pour la distance d'origine.
+    zoom: f32,
+    mouse: Vec2,
+    /// Retour en douceur vers la position d'origine.
+    returning: bool,
+}
+
+impl FreeCamera {
+    fn new() -> Self {
+        FreeCamera { yaw: 0.0, pitch: 0.0, zoom: 1.0, mouse: mouse_position().into(), returning: false }
+    }
+
+    /// Lit la souris : clic maintenu pour tourner, molette pour s'éloigner.
+    fn control(&mut self, driving: bool) {
+        let mouse: Vec2 = mouse_position().into();
+        let moved = mouse - self.mouse;
+        self.mouse = mouse;
+        if !driving {
+            return;
+        }
+        let held = [MouseButton::Left, MouseButton::Right].into_iter().any(|b| is_mouse_button_down(b) && !is_mouse_button_pressed(b));
+        let wheel = mouse_wheel().1;
+        if held && moved != Vec2::ZERO || wheel != 0.0 {
+            self.returning = false;
+        }
+        if held {
+            self.turn(moved / screen_height());
+        }
+        if wheel != 0.0 {
+            self.zoom = (self.zoom * 0.88f32.powf(wheel.signum())).clamp(0.5, 3.5);
+        }
+    }
+
+    /// Tourne d'un déplacement de souris, en hauteurs d'écran.
+    fn turn(&mut self, by: Vec2) {
+        use std::f32::consts::{PI, TAU};
+        self.yaw = (self.yaw - by.x * 3.5 + PI).rem_euclid(TAU) - PI;
+        self.pitch = (self.pitch + by.y * 2.5).clamp(-0.9, 1.3);
+    }
+
+    fn settle(&mut self, dt: f32) {
+        if self.returning {
+            let keep = (-9.0 * dt).exp();
+            (self.yaw, self.pitch, self.zoom) = (self.yaw * keep, self.pitch * keep, 1.0 + (self.zoom - 1.0) * keep);
+            self.returning = self.yaw.abs() + self.pitch.abs() + (self.zoom - 1.0).abs() > 0.002;
+        }
+    }
+
+    /// Place de la caméra autour de la voiture, à partir de sa place d'origine.
+    fn orbit(&self, eye: Vec3, target: Vec3) -> Vec3 {
+        let off = eye - target;
+        let flat = off.with_y(0.0);
+        let height = (off.y.atan2(flat.length()) + self.pitch).clamp(-0.1, 1.45);
+        let around = Quat::from_rotation_y(self.yaw) * flat.normalize_or_zero();
+        target + (around * height.cos() + Vec3::Y * height.sin()) * off.length() * self.zoom
+    }
+
+    /// Point visé depuis une caméra embarquée : la tête tourne, l'œil ne bouge pas.
+    fn look(&self, eye: Vec3, target: Vec3) -> Vec3 {
+        let ahead = target - eye;
+        let flat = ahead.with_y(0.0);
+        let height = (ahead.y.atan2(flat.length()) - self.pitch).clamp(-1.3, 1.3);
+        eye + (Quat::from_rotation_y(self.yaw) * flat.normalize_or_zero() * height.cos() + Vec3::Y * height.sin()) * ahead.length()
+    }
+}
+
 #[derive(Default)]
 struct Replay {
     snaps: VecDeque<Snapshot>,
@@ -120,19 +194,32 @@ impl Replay {
         (self.manual, self.engaged) = (b.gear, b.engaged);
         // Roues qui patinent : le moteur s'emballe.
         let flare = if (0..4).any(|w| self.wheelslip(w) == Slip::Spinning) { 1500.0 } else { 0.0 };
-        // Entre deux rapports, gaz relâchés, le régime retombe.
-        let coast = if b.shifting { 0.75 } else { 1.0 };
-        let target = (drivetrain(self.speed, b.engaged + 1).1 * coast + flare).max(launch).min(REDLINE);
-        self.rpm += (target - self.rpm) * (dt * 12.0).min(1.0);
-        self.rpm = self.rpm.max(900.0);
-        Some(CarView {
+        let (shifting, engaged) = (b.shifting, b.engaged);
+        let view = CarView {
             points: std::array::from_fn(|i| a.points[i].lerp(b.points[i], t)),
             steer: a.steer + (b.steer - a.steer) * t,
             spin: self.spin,
             look: b.look,
             brake: b.keys & (BRAKE | HANDBRAKE) != 0,
             lights: self.lights,
-        })
+        };
+        self.rev(shifting, engaged, flare, launch, dt);
+        Some(view)
+    }
+
+    /// Fait évoluer le régime moteur ; `least` : régime tenu au démarrage, `flare` : emballement des roues.
+    fn rev(&mut self, shifting: bool, engaged: u8, flare: f32, least: f32, dt: f32) {
+        let revving = engaged + 1 == NEUTRAL && self.throttle;
+        let (target, fall) = if shifting || engaged + 1 == NEUTRAL {
+            // Embrayage ouvert, gaz relâchés : le moteur ralentit seul, retenu par son volant d'inertie.
+            (if revving { REDLINE } else { IDLE }, COAST)
+        } else {
+            // Puis l'embrayage ramène le régime à celui des roues.
+            ((drivetrain(self.speed, engaged + 1).1 + flare).max(least).min(REDLINE), 9_000.0)
+        };
+        let rise = if revving { 8_000.0 } else { 14_000.0 };
+        let near = (target - self.rpm) * (dt * 12.0).min(1.0);
+        self.rpm = (self.rpm + near.clamp(-fall * dt, rise * dt)).max(IDLE);
     }
 
     /// Une roue bloquée ou qui patine, quand l'aide correspondante est coupée.
@@ -231,6 +318,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     let mut gear = app.controls.manual as u8;
     // La nuit, les phares s'allument d'eux-mêmes au départ.
     let (mut lights, mut night) = (false, None);
+    let mut camera = FreeCamera::new();
     let mut changed = f64::MIN; // dernier changement de vue
 
     let mut pause: Option<menu::PauseMenu> = None;
@@ -250,7 +338,13 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             app.prefs.view = (app.prefs.view + 1) % hud::VIEWS.len() as u8;
             menu::save_prefs(&app.prefs);
             changed = get_time();
+            camera.returning = true;
         }
+        camera.control(driving);
+        if driving && app.controls.recenter() {
+            camera.returning = true;
+        }
+        camera.settle(dt);
         if app.controls.manual {
             // Une voiture réparée repart arrêtée, donc en première.
             gear = match gear {
@@ -345,9 +439,13 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             let sprites = effects.sprites(eye, dt);
             let wide = (speed / 70.0).min(1.0) * 0.25;
             let (eye, target, fov) = match app.prefs.view {
-                0 => (eye, target, 0.95 + wide),
+                0 => {
+                    let eye = camera.orbit(eye, target);
+                    (eye.with_y(eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.4)), target, 0.95 + wide)
+                }
                 view => {
                     let (eye, target, fov) = onboard(p, view);
+                    let target = camera.look(eye, target);
                     // Voiture sur le toit : la caméra reste au-dessus du sol.
                     (eye.with_y(eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.2)), target, fov + wide * 0.5)
                 }
@@ -373,7 +471,8 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
         let reading = hud::Reading {
             speed: mine_now.speed,
             rpm: mine_now.rpm,
-            gear: mine_now.gear,
+            // En manuel, le rapport demandé s'affiche dès l'appui.
+            gear: if mine_now.manual > 0 { mine_now.manual as usize - 1 } else { mine_now.gear },
             model: app.look.model,
             boost: mine_now.boost,
             front_torque: mine_now.front_torque,
@@ -467,5 +566,49 @@ async fn main() {
         app.audio.stop();
         // Échap reste « pressé » jusqu'à l'image suivante : sinon le menu se fermerait aussitôt.
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_camera_turns_around_the_car_and_comes_back() {
+        let (eye, target) = (vec3(0.0, 1.5, -5.4), vec3(0.0, 0.75, 0.0));
+        let mut c = FreeCamera { yaw: 0.0, pitch: 0.0, zoom: 1.0, mouse: Vec2::ZERO, returning: false };
+        assert!(c.orbit(eye, target).distance(eye) < 1e-3 && c.look(target, eye).distance(eye) < 1e-3);
+        c.turn(vec2(0.45, 0.3));
+        c.zoom = 2.0;
+        let moved = c.orbit(eye, target);
+        assert!(moved.distance(target) > 10.0 && moved.x.abs() > 5.0 && moved.y > eye.y);
+        c.settle(0.016);
+        assert!(c.orbit(eye, target).distance(moved) < 1e-3); // reste en place sans la touche
+        c.returning = true;
+        for _ in 0..90 {
+            c.settle(0.016);
+        }
+        assert!(c.orbit(eye, target).distance(eye) < 0.02 && !c.returning);
+    }
+
+    /// Passage de rapport : le régime descend lentement embrayage ouvert, puis rejoint celui des roues.
+    #[test]
+    fn engine_speed_falls_gently_during_a_shift() {
+        let mut r = Replay { rpm: 7000.0, speed: 16.0, ..Default::default() };
+        for _ in 0..27 {
+            r.rev(true, 0, 0.0, 0.0, 1.0 / 60.0);
+        }
+        println!("régime après 0,45 s d'embrayage : {:.0}", r.rpm);
+        assert!((5_400.0..6_200.0).contains(&r.rpm));
+        for _ in 0..40 {
+            r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
+        }
+        assert!((r.rpm - drivetrain(16.0, 2).1).abs() < 60.0);
+        // Au point mort, l'accélérateur fait monter le moteur sans bouger la voiture.
+        r.throttle = true;
+        for _ in 0..90 {
+            r.rev(false, NEUTRAL - 1, 0.0, 0.0, 1.0 / 60.0);
+        }
+        assert!(r.rpm > 6_500.0);
     }
 }
