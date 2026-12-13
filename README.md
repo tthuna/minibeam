@@ -16,9 +16,10 @@ Le menu **Options** règle les volumes, le plein écran, les touches et la boît
 
 On y choisit aussi :
 
-- **Physique** : réaliste (pneus progressifs, frein moteur, volant qui contre-braque de lui-même dans une glissade) ou classique, celle des premières versions, qui part vite en dérapage. Chaque joueur a la sienne.
+- **Physique** : réaliste (pneus progressifs, frein moteur, suspensions et différentiel propres à chaque voiture, répartition du couple variable sur les GT-R, volant qui contre-braque de lui-même dans une glissade) ou classique, celle des premières versions, qui part vite en dérapage. Chaque joueur a la sienne.
 - **Aide au redressement** (physique réaliste) : à 100 %, le volant contre-braque de lui-même et rattrape les glissades ; plus bas, la voiture glisse davantage et c'est au joueur de contre-braquer. Frein à main tiré, l'aide se coupe, pour lancer un drift.
-- **Adhérence** : de 50 à 150 %, dans les deux physiques.
+- **Gomme des pneus** : Hard (80 % d'adhérence), Medium (100 %), Soft (115 %) ou Hyper-soft (130 %). Les pneus ne s'usent pas.
+- **Adhérence** : réglage fin de 50 à 150 %, dans les deux physiques.
 - **Rétroviseur** : affiché en haut de l'écran, ou masqué.
 - **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar. Les Skyline GT-R ont en plus le cadran du couple envoyé aux roues avant, en kg·m.
 - **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.

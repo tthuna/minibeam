@@ -2,7 +2,7 @@
 
 use crate::audio::{Audio, Sound, VOLUMES};
 use crate::controls::{Controls, ACTIONS};
-use crate::hud::{Prefs, GAUGES, VIEWS};
+use crate::hud::{Prefs, COMPOUNDS, GAUGES, VIEWS};
 use crate::lamps;
 use crate::net;
 use crate::physics::{rest_nodes, Look, NODES, POINTS, SPECS};
@@ -80,7 +80,8 @@ const FULLSCREEN: usize = VOLUMES.len();
 const GEARBOX: usize = FULLSCREEN + 1;
 const PHYSICS: usize = GEARBOX + 1;
 const ASSIST: usize = PHYSICS + 1;
-const GRIP: usize = ASSIST + 1;
+const COMPOUND: usize = ASSIST + 1;
+const GRIP: usize = COMPOUND + 1;
 const TCS: usize = GRIP + 1;
 const ABS: usize = TCS + 1;
 const GAUGE: usize = ABS + 1;
@@ -163,6 +164,7 @@ impl App {
             match row {
                 PHYSICS => self.prefs.realistic = !self.prefs.realistic,
                 ASSIST => self.prefs.assist = (self.prefs.assist as i32 + step).clamp(0, 10) as u8,
+                COMPOUND => self.prefs.next_compound(step),
                 GRIP => self.prefs.grip = (self.prefs.grip as i32 + step).clamp(0, 20) as u8,
                 MIRROR => self.prefs.mirror = !self.prefs.mirror,
                 TCS => self.prefs.tcs = !self.prefs.tcs,
@@ -390,6 +392,7 @@ impl Options {
                 ("Boîte de vitesses".into(), Some(if app.controls.manual { "Manuelle" } else { "Automatique" }.into())),
                 ("Physique".into(), Some(if app.prefs.realistic { "Réaliste" } else { "Classique" }.into())),
                 ("Aide au redressement".into(), Some(if app.prefs.realistic { format!("{} %", app.prefs.assist * 10) } else { "Sans effet".into() })),
+                ("Gomme des pneus".into(), Some(app.prefs.compound().map_or("Personnalisée", |c| COMPOUNDS[c].0).into())),
                 ("Adhérence".into(), Some(format!("{} %", app.prefs.grip as u32 * 5 + 50))),
                 ("Antipatinage (TCS)".into(), Some(if app.prefs.tcs { "Activé" } else { "Coupé" }.into())),
                 ("Antiblocage (ABS)".into(), Some(if app.prefs.abs { "Activé" } else { "Coupé" }.into())),
@@ -603,7 +606,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 stat(ui, 563.0, "Adhérence", &format!("{:.0} %", spec.grip * 100.0), spec.grip / 1.12);
                 let breath = if spec.boost > 0.0 { format!("{:.1} bar", spec.boost).replace('.', ",") } else { "Atmosphérique".into() };
                 stat(ui, 629.0, "Turbo", &breath, spec.boost / 1.5);
-                stat(ui, 596.0, "Transmission", drive, if spec.front > 0.0 && spec.front < 1.0 { 1.0 } else { 0.5 });
+                stat(ui, 596.0, "Transmission", &format!("{drive}, {}", spec.diff.name()), if spec.front > 0.0 && spec.front < 1.0 { 1.0 } else { 0.5 });
             }
             Page::Main | Page::Settings => {}
         }

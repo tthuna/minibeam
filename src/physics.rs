@@ -111,30 +111,73 @@ pub struct Spec {
     pub boost: f32,
     /// Masse simulée (1,25 t pour toutes) rapportée à celle du vrai modèle : une légère accélère plus.
     pub lightness: f32,
+    /// Fermeté des ressorts : fréquence d'oscillation de la caisse, en hertz.
+    pub ride: f32,
+    pub diff: Diff,
+}
+
+/// Différentiel des essieux moteurs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Diff {
+    Open,
+    Viscous,
+    Torsen,
+    /// À glissement limité, à disques.
+    Clutch,
+}
+
+impl Diff {
+    pub fn name(self) -> &'static str {
+        match self {
+            Diff::Open => "diff. libre",
+            Diff::Viscous => "viscocoupleur",
+            Diff::Torsen => "Torsen",
+            Diff::Clutch => "autobloquant",
+        }
+    }
+
+    /// Force des deux roues d'un essieu, selon ce que chacune peut passer au sol ; vrai pour celle qui patine.
+    /// La roue la plus chargée reçoit au plus `bias` fois l'autre, plus la précontrainte.
+    fn split(self, force: f32, room: [f32; 2]) -> [(f32, bool); 2] {
+        let (bias, preload) = match self {
+            Diff::Open => (1.1, 0.0),
+            Diff::Viscous => (1.6, 100.0),
+            Diff::Torsen => (2.2, 0.0),
+            Diff::Clutch => (2.6, 400.0),
+        };
+        let light = (room[1] < room[0]) as usize;
+        let half = force * 0.5;
+        let low = half.min(room[light]);
+        let wanted = (force - low).min((low * bias + preload).max(half.min(low)));
+        let high = wanted.min(room[1 - light]);
+        let mut out = [(high, wanted > high); 2];
+        out[light] = (low, half > low);
+        out
+    }
 }
 
 pub const SPECS: [Spec; 21] = [
-    Spec { name: "Subaru Impreza WRX STi", about: "Berline GC8, boxer turbo", power: 206_000.0, front: 0.42, grip: 1.0, boost: 1.1, lightness: 1.0 },
-    Spec { name: "Subaru Impreza Rallye", about: "GC8 préparée, livrée 58", power: 228_000.0, front: 0.5, grip: 1.06, boost: 1.5, lightness: 1.0 },
-    Spec { name: "Subaru BRZ", about: "Coupé propulsion, boxer atmosphérique", power: 172_000.0, front: 0.0, grip: 1.0, boost: 0.0, lightness: 1.0 },
-    Spec { name: "Nissan Skyline GT-R R32", about: "BNR32, six cylindres biturbo RB26", power: 206_000.0, front: 0.30, grip: 1.03, boost: 0.9, lightness: 1.0 },
-    Spec { name: "Nissan Skyline GT-R R34", about: "BNR34, RB26DETT biturbo", power: 243_000.0, front: 0.35, grip: 1.06, boost: 1.0, lightness: 1.0 },
-    Spec { name: "Toyota Sprinter Trueno AE86", about: "Coupé panda, 4A-GE atmosphérique", power: 96_000.0, front: 0.0, grip: 0.92, boost: 0.0, lightness: 1.0 },
-    Spec { name: "Subaru Impreza STi Type R", about: "Coupé GC8 deux portes, boxer turbo", power: 206_000.0, front: 0.38, grip: 1.02, boost: 1.2, lightness: 1.0 },
-    Spec { name: "Mazda RX-7 FC3S", about: "Savanna RX-7, rotatif 13B turbo", power: 151_000.0, front: 0.0, grip: 0.98, boost: 0.75, lightness: 1.0 },
-    Spec { name: "Mazda RX-7 FD3S", about: "Rotatif 13B-REW biturbo séquentiel", power: 188_000.0, front: 0.0, grip: 1.04, boost: 0.8, lightness: 0.99 },
-    Spec { name: "Honda NSX", about: "Moteur central, V6 VTEC atmosphérique", power: 201_000.0, front: 0.0, grip: 1.06, boost: 0.0, lightness: 0.91 },
-    Spec { name: "Nissan 180SX", about: "RPS13, SR20DET turbo", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.02 },
-    Spec { name: "Nissan Sil80", about: "180SX à face avant de Silvia S13", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.04 },
-    Spec { name: "Citroën BX GTi 16 S", about: "Traction, 1.9 seize soupapes", power: 118_000.0, front: 1.0, grip: 0.93, boost: 0.0, lightness: 1.17 },
-    Spec { name: "Peugeot 205 GTI 1.9", about: "Petite traction, 1.9 injection", power: 96_000.0, front: 1.0, grip: 0.94, boost: 0.0, lightness: 1.38 },
-    Spec { name: "Renault Super 5 GT Turbo", about: "Traction légère, 1.4 turbo", power: 88_000.0, front: 1.0, grip: 0.92, boost: 0.7, lightness: 1.47 },
-    Spec { name: "BMW Alpina B6 3.5", about: "E30 préparée, six cylindres 3.5", power: 192_000.0, front: 0.0, grip: 0.98, boost: 0.0, lightness: 1.04 },
-    Spec { name: "Volvo 240 Turbo", about: "Berline suédoise, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.89, boost: 0.7, lightness: 0.93 },
-    Spec { name: "Volvo 240 Turbo break", about: "Le grand break, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.88, boost: 0.7, lightness: 0.89 },
-    Spec { name: "Mercedes 190 E Evo II", about: "2.5-16 Evolution II, 502 exemplaires", power: 173_000.0, front: 0.0, grip: 1.04, boost: 0.0, lightness: 0.93 },
-    Spec { name: "Ferrari F40", about: "V8 biturbo, moteur central", power: 352_000.0, front: 0.0, grip: 1.12, boost: 1.1, lightness: 1.01 },
-    Spec { name: "Ferrari 250 GTO", about: "V12 3.0, légende de 1962", power: 221_000.0, front: 0.0, grip: 0.90, boost: 0.0, lightness: 1.25 },
+    Spec { name: "Subaru Impreza WRX STi", about: "Berline GC8, boxer turbo", power: 206_000.0, front: 0.42, grip: 1.0, boost: 1.1, lightness: 1.0, ride: 1.75, diff: Diff::Clutch },
+    Spec { name: "Subaru Impreza Rallye", about: "GC8 préparée, livrée 58", power: 228_000.0, front: 0.5, grip: 1.06, boost: 1.5, lightness: 1.0, ride: 1.9, diff: Diff::Clutch },
+    Spec { name: "Subaru BRZ", about: "Coupé propulsion, boxer atmosphérique", power: 172_000.0, front: 0.0, grip: 1.0, boost: 0.0, lightness: 1.0, ride: 1.8, diff: Diff::Torsen },
+    Spec { name: "Nissan Skyline GT-R R32", about: "BNR32, six cylindres biturbo RB26", power: 206_000.0, front: 0.30, grip: 1.03, boost: 0.9, lightness: 1.0, ride: 1.8, diff: Diff::Clutch },
+    Spec { name: "Nissan Skyline GT-R R34", about: "BNR34, RB26DETT biturbo", power: 243_000.0, front: 0.35, grip: 1.06, boost: 1.0, lightness: 1.0, ride: 1.95, diff: Diff::Clutch },
+    Spec { name: "Toyota Sprinter Trueno AE86", about: "Coupé panda, 4A-GE atmosphérique", power: 96_000.0, front: 0.0, grip: 0.92, boost: 0.0, lightness: 1.0, ride: 1.7, diff: Diff::Clutch },
+    Spec { name: "Subaru Impreza STi Type R", about: "Coupé GC8 deux portes, boxer turbo", power: 206_000.0, front: 0.38, grip: 1.02, boost: 1.2, lightness: 1.0, ride: 1.85, diff: Diff::Clutch },
+    Spec { name: "Mazda RX-7 FC3S", about: "Savanna RX-7, rotatif 13B turbo", power: 151_000.0, front: 0.0, grip: 0.98, boost: 0.75, lightness: 1.0, ride: 1.7, diff: Diff::Viscous },
+    Spec { name: "Mazda RX-7 FD3S", about: "Rotatif 13B-REW biturbo séquentiel", power: 188_000.0, front: 0.0, grip: 1.04, boost: 0.8, lightness: 0.99, ride: 1.9, diff: Diff::Torsen },
+    Spec { name: "Honda NSX", about: "Moteur central, V6 VTEC atmosphérique", power: 201_000.0, front: 0.0, grip: 1.06, boost: 0.0, lightness: 0.91, ride: 1.95, diff: Diff::Clutch },
+    Spec { name: "Nissan 180SX", about: "RPS13, SR20DET turbo", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.02, ride: 1.7, diff: Diff::Viscous },
+    Spec { name: "Nissan Sil80", about: "180SX à face avant de Silvia S13", power: 151_000.0, front: 0.0, grip: 0.97, boost: 0.8, lightness: 1.04, ride: 1.8, diff: Diff::Clutch },
+    Spec { name: "Citroën BX GTi 16 S", about: "Traction, 1.9 seize soupapes", power: 118_000.0, front: 1.0, grip: 0.93, boost: 0.0, lightness: 1.17, ride: 1.35, diff: Diff::Open },
+    Spec { name: "Peugeot 205 GTI 1.9", about: "Petite traction, 1.9 injection", power: 96_000.0, front: 1.0, grip: 0.94, boost: 0.0, lightness: 1.38, ride: 1.6, diff: Diff::Open },
+    Spec { name: "Renault Super 5 GT Turbo", about: "Traction légère, 1.4 turbo", power: 88_000.0, front: 1.0, grip: 0.92, boost: 0.7, lightness: 1.47, ride: 1.6, diff: Diff::Open },
+    Spec { name: "BMW Alpina B6 3.5", about: "E30 préparée, six cylindres 3.5", power: 192_000.0, front: 0.0, grip: 0.98, boost: 0.0, lightness: 1.04, ride: 1.65, diff: Diff::Clutch },
+    Spec { name: "Volvo 240 Turbo", about: "Berline suédoise, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.89, boost: 0.7, lightness: 0.93, ride: 1.4, diff: Diff::Open },
+    Spec { name: "Volvo 240 Turbo break", about: "Le grand break, 2.1 turbo", power: 114_000.0, front: 0.0, grip: 0.88, boost: 0.7, lightness: 0.89, ride: 1.35, diff: Diff::Open },
+    Spec { name: "Mercedes 190 E Evo II", about: "2.5-16 Evolution II, 502 exemplaires", power: 173_000.0, front: 0.0, grip: 1.04, boost: 0.0, lightness: 0.93, ride: 1.8, diff: Diff::Clutch },
+    Spec { name: "Ferrari F40", about: "V8 biturbo, moteur central", power: 352_000.0, front: 0.0, grip: 1.12, boost: 1.1, lightness: 1.01, ride: 2.2, diff: Diff::Clutch },
+    Spec { name: "Ferrari 250 GTO", about: "V12 3.0, légende de 1962", power: 221_000.0, front: 0.0, grip: 0.90, boost: 0.0, lightness: 1.25, ride: 1.5, diff: Diff::Clutch },
 ];
 
 pub const REDLINE: f32 = 7200.0;
@@ -153,6 +196,43 @@ const LOCK: f32 = 0.9;
 
 /// Force aux deux roues avant (N) vers couple sur l'arbre avant (kg·m), avec un pont de 4,11 comme une GT-R.
 const FRONT_SHAFT: f32 = WHEEL_RADIUS / 4.11 / 9.806_65;
+
+/// Charge d'une roue à l'arrêt et enfoncement correspondant : la garde au sol ne dépend pas des ressorts.
+const CORNER: f32 = 312.5;
+const SAG: f32 = CORNER * GRAVITY / 39_000.0;
+
+/// Report de la force des pneus du moyeu vers le sol, en fraction de la hauteur de caisse.
+const LEVER: f32 = 0.5;
+/// Part du pneu que l'antipatinage laisse au moteur en plein virage, et pendant un drift au frein à main.
+const TCS_ROOM: (f32, f32) = (0.4, 0.6);
+
+/// Angle de pneu en moins à partir de 144 km/h, en part de la tenue maximale.
+const CALM: f32 = 0.3;
+
+/// Roue posée au sol pendant un pas de calcul.
+#[derive(Clone, Copy)]
+struct Touch {
+    normal: Vec3,
+    long_dir: Vec3,
+    lat_dir: Vec3,
+    v_long: f32,
+    v_lat: f32,
+    load: f32,
+    /// Adhérence totale, et part latérale demandée de -1 à 1.
+    grip: f32,
+    hold: f32,
+    /// Ce que le virage laisse au pneu, de 0 à 1.
+    spare: f32,
+    drag: f32,
+}
+
+/// Valeur de `scrub` à partir de laquelle un pneu laisse de la gomme : bien au-delà d'un virage propre.
+pub const SKID: f32 = 1.9;
+
+/// Angle de dérive d'une roue rapporté à celui de sa tenue maximale : au-delà de 1, elle glisse.
+pub fn scrub(wheel: usize, v: Vec3, fwd: Vec3, up: Vec3) -> f32 {
+    (v.dot(up.cross(fwd)).abs() / (v.dot(fwd).abs() + 1.0)).atan() / if wheel < 2 { PEAK * 0.8 } else { PEAK }
+}
 
 /// Part de l'aide qui reste pendant une glissade lancée au frein à main.
 const DRIFT_HELP: f32 = 0.5;
@@ -229,6 +309,10 @@ pub struct Car {
     pub front_torque: f32,
     /// Pression de freinage : au-delà de 1, les roues se bloquent sans ABS.
     brake: f32,
+    /// Enfoncement des suspensions, en mètres.
+    travel: [f32; 4],
+    /// Part du couple envoyée à l'avant en ce moment.
+    split: f32,
     /// Roues à la limite d'adhérence : bits 0 à 3 au freinage, 4 à 7 à l'accélération.
     pub limits: u8,
 }
@@ -318,6 +402,8 @@ impl Car {
             boost: 0.0,
             front_torque: 0.0,
             brake: 0.0,
+            travel: [SAG; 4],
+            split: SPECS[look.model as usize].front,
             limits: 0,
         }
     }
@@ -442,13 +528,43 @@ impl Car {
             // Arrière qui décroche, au-delà de 10 degrés à pleine aide, bien plus tard à aide réduite :
             // le volant en demande moins, puis contre-braque.
             let slide = ((-rear * input - 0.17 - 0.5 * (1.0 - help)) / 0.17).clamp(0.0, 1.0);
-            let helped = front + input * PEAK * (1.0 - 1.5 * slide);
+            // À haute vitesse, la touche demande moins d'angle : presque autant de tenue, et l'arrière reste en place.
+            let calm = 1.0 - CALM * ((speed - 20.0) / 20.0).clamp(0.0, 1.0);
+            let helped = front + input * PEAK * (calm - 1.5 * slide);
             slow + (helped - slow) * (help * 2.5).min(1.0)
         } else {
             front * help
         };
         let wanted = wanted.clamp(-LOCK, LOCK);
         slow + (wanted - slow) * ((speed - 4.0) / 6.0).min(1.0)
+    }
+
+    /// Force motrice de chaque roue (arrière droite et gauche, puis avant), et vrai pour celles qui patinent.
+    fn drives(&mut self, spec: &Spec, engine: f32, touching: &[Option<Touch>; 4]) -> [(f32, bool); 4] {
+        let free = self.keys & NO_TCS != 0;
+        if !self.realistic || engine <= 0.0 {
+            return std::array::from_fn(|i| {
+                let force = engine * if i < 2 { 1.0 - spec.front } else { spec.front } * 0.5;
+                let grip = touching[i].map_or(0.0, |t| t.grip);
+                let most = if self.realistic { grip * 0.9 } else { f32::MAX };
+                (force.clamp(-most, most), force.abs() > grip * 0.92)
+            });
+        }
+        // Avec l'antipatinage, assez pour faire glisser l'arrière à l'accélérateur, sans patiner.
+        let least = if self.drifting { TCS_ROOM.1 } else { TCS_ROOM.0 };
+        let room = touching.map(|t| t.map_or(0.0, |t| t.grip * if free { 0.92 } else { t.spare.max(least) * 0.95 }));
+        let (back, front) = ([room[0], room[1]], [room[2], room[3]]);
+        if spec.front > 0.0 && spec.front < 1.0 {
+            // Les GT-R sont presque des propulsions tant que l'arrière tient ; ailleurs, la répartition de base
+            // est celle du constructeur. Dans les deux cas, ce que l'arrière ne passe plus va à l'avant.
+            let (base, most) = if spec.name.contains("GT-R") { (0.08, 0.5) } else { (spec.front, 0.6) };
+            let passed: f32 = spec.diff.split(engine * (1.0 - base), back).iter().map(|d| d.0).sum();
+            let wanted = (1.0 - passed / engine).clamp(base, most);
+            self.split += (wanted - self.split) * (DT * 15.0).min(1.0);
+        }
+        let [a, b] = spec.diff.split(engine * (1.0 - self.split), back);
+        let [c, d] = spec.diff.split(engine * self.split, front);
+        [a, b, c, d]
     }
 
     fn wheel_forces(&mut self, track: &Track, near: &[Obb]) {
@@ -505,10 +621,11 @@ impl Car {
         let braking = key(BRAKE) && !reversing;
         self.brake = if braking { (self.brake + 2.2 * DT).min(1.3) } else { (self.brake - 8.0 * DT).max(0.0) };
         self.limits = 0;
-        let mut pulled = 0.0; // force motrice des roues avant
-
+        // Premier passage : contact au sol, charge et dérive de chaque roue
+        let mut touching: [Option<Touch>; 4] = [None; 4];
+        let travel = self.travel;
         for (i, (side, plane)) in WHEELS.into_iter().enumerate() {
-            let (hub, strut) = (node(side, 0, plane), node(side, 1, plane));
+            let hub = node(side, 0, plane);
             let rear = i < 2;
             let (fwd, up) = wheel_frame(&self.pos, i, self.steer);
             let origin = self.pos[hub] + up * SUSPENSION_TOP;
@@ -532,13 +649,27 @@ impl Car {
             let outward = up.cross(fwd) * if side == 2 { -0.12 } else { 0.12 };
             self.wheels[i] = origin - up * (dist - WHEEL_RADIUS) + outward;
             let compression = reach - dist;
+            self.travel[i] = compression.max(0.0);
             if compression <= 0.0 {
                 continue;
             }
 
             let v = self.vel[hub];
+            let rise = v.dot(normal);
             let bump_stop = (compression - 0.25).max(0.0) * 200_000.0;
-            let load = (compression * 39_000.0 + bump_stop - v.dot(normal) * 3_500.0).max(0.0);
+            let load = if self.realistic {
+                // Ressort propre à la voiture, amortisseur plus ferme en détente qu'en compression.
+                let stiffness = CORNER * (std::f32::consts::TAU * spec.ride).powi(2);
+                let spring = (CORNER * GRAVITY + stiffness * (compression - SAG)).max(0.0) * (compression / 0.03).min(1.0);
+                let damper = 2.0 * (stiffness * CORNER).sqrt() * if rise < 0.0 { 0.4 } else { 0.65 };
+                // Barre antiroulis : la roue la plus enfoncée appuie davantage. Plus ferme à l'avant d'une
+                // propulsion, pour garder les deux roues arrière au sol ; à l'arrière d'une traction.
+                let bar = stiffness * if rear == (spec.front == 1.0) { 0.3 } else { 0.12 };
+                spring + bar * (compression - travel[i ^ 1]) - damper * rise
+            } else {
+                compression * 39_000.0 - 3_500.0 * rise
+            };
+            let load = (load + bump_stop).max(0.0);
             let long_dir = (fwd - normal * fwd.dot(normal)).normalize_or_zero();
             let lat_dir = normal.cross(long_dir);
             let (v_long, v_lat) = (v.dot(long_dir), v.dot(lat_dir));
@@ -549,6 +680,24 @@ impl Car {
                 // Pneus de route, l'arrière un peu plus large ; chargé, un pneu tient un peu moins bien qu'à proportion.
                 grip *= if rear { 0.95 } else { 0.87 } * (1.0 - 0.05 * (load / 3_100.0 - 1.0)).clamp(0.85, 1.05);
             }
+            let hold = if self.realistic {
+                cornering((v_lat / (v_long.abs() + 1.0)).atan(), if rear { PEAK * 0.8 } else { PEAK })
+            } else {
+                (v_lat / (v_long.abs() + 1.0) / 0.12).clamp(-1.0, 1.0)
+            };
+            // Ce que le virage laisse au pneu : les aides n'en prennent pas plus.
+            let spare = (1.0 - hold * hold).max(0.0).sqrt();
+            touching[i] = Some(Touch { normal, long_dir, lat_dir, v_long, v_lat, load, grip, hold, spare, drag });
+        }
+
+        // Deuxième passage : le couple moteur, à travers les différentiels
+        let drives = self.drives(spec, engine, &touching);
+
+        // Dernier passage : forces des pneus
+        let mut pulled = 0.0; // force motrice des roues avant
+        for (i, (side, plane)) in WHEELS.into_iter().enumerate() {
+            let Some(Touch { normal, long_dir, lat_dir, v_long, v_lat, load, grip, hold, spare, drag }) = touching[i] else { continue };
+            let (hub, strut, rear) = (node(side, 0, plane), node(side, 1, plane), i < 2);
             // Sans ABS, garder le frein enfoncé bloque les roues, l'avant d'abord ; il faut doser par impulsions.
             let free = key(NO_ABS);
             let locked = braking && free && self.brake > if rear { 1.2 } else { 1.0 } && v_long.abs() > 1.0;
@@ -560,28 +709,13 @@ impl Car {
                 let slide = long_dir * v_long + lat_dir * v_lat;
                 -slide / slide.length().max(0.3) * grip * 0.7
             } else {
-                let share = if rear { 1.0 - spec.front } else { spec.front };
-                let hold = if self.realistic {
-                    cornering((v_lat / (v_long.abs() + 1.0)).atan(), if rear { PEAK * 0.8 } else { PEAK })
-                } else {
-                    (v_lat / (v_long.abs() + 1.0) / 0.12).clamp(-1.0, 1.0)
-                };
-                // Ce que le virage laisse au pneu : les aides n'en prennent pas plus.
-                let spare = (1.0 - hold * hold).max(0.0).sqrt();
-                let (mut drive, mut side) = (engine * share * 0.5, grip);
-                if drive.abs() > grip * 0.92 {
+                let ((mut drive, spinning), mut side) = (drives[i], grip);
+                if spinning {
                     self.limits |= 16 << i;
                     if key(NO_TCS) {
                         // Patinage : moins de traction, et bien moins de tenue latérale.
                         drive = drive.signum() * grip * 0.8;
                         side = grip * 0.5;
-                    }
-                }
-                if self.realistic && !key(NO_TCS) {
-                    let room = grip * spare.max(0.6) * 0.95; // assez pour faire glisser l'arrière à l'accélérateur
-                    if drive.abs() > room {
-                        self.limits |= 16 << i;
-                        drive = drive.signum() * room;
                     }
                 }
                 if !rear {
@@ -596,8 +730,10 @@ impl Car {
                 }
                 (long_dir * long - lat_dir * hold * side).clamp_length_max(grip)
             };
-            self.force[hub] += tyre + normal * load * 0.5;
-            self.force[strut] += normal * load * 0.5;
+            // Le pneu pousse au ras du sol, sous le moyeu : c'est ce qui fait pencher et plonger la caisse.
+            let lever = if self.realistic { LEVER } else { 0.0 };
+            self.force[hub] += tyre * (1.0 + lever) + normal * load * 0.5;
+            self.force[strut] += normal * load * 0.5 - tyre * lever;
         }
         // Lissage d'un dixième de seconde, comme l'aiguille d'un manomètre
         self.front_torque += (pulled * FRONT_SHAFT - self.front_torque) * (DT * 10.0).min(1.0);
@@ -1160,6 +1296,79 @@ mod tests {
             assert!(idle < 0.1 && lifted < 0.1);
             assert!(if name == "AE86" { peak == 0.0 } else { (10.0..45.0).contains(&peak) });
         }
+    }
+
+    /// Virage tenu, gaz entretenus : (roulis en degrés, dérive avant et arrière rapportées à la tenue maximale, m/s²).
+    fn steady_turn(model: u8, speed: f32, grip: f32) -> (f32, f32, f32, f32) {
+        let mut s = sim(vec![], 1);
+        s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+        run(&mut s, 1.0);
+        let c = car(&mut s, 0);
+        (c.vel, c.realistic, c.grip) = ([Vec3::Z * speed; NODES], true, grip);
+        let (mut roll, mut slip, mut turned, mut n) = (0.0f32, [0.0f32; 2], 0.0, 0);
+        for t in 0..150 {
+            let c = car(&mut s, 0);
+            let slow = c.velocity().length() < speed;
+            c.keys = LEFT | if slow { THROTTLE } else { 0 };
+            let before = c.velocity();
+            s.tick();
+            if t >= 60 {
+                let c = car(&mut s, 0);
+                let side = (c.pos[node(2, 0, 2)] - c.pos[node(0, 0, 2)]).normalize();
+                roll = roll.max(side.y.abs().asin().to_degrees());
+                for (i, (x, z)) in WHEELS.into_iter().enumerate() {
+                    let (fwd, up) = wheel_frame(&c.pos, i, c.steer);
+                    let k = (i < 2) as usize;
+                    slip[k] = slip[k].max(scrub(i, c.vel[node(x, 0, z)], fwd, up));
+                }
+                turned += before.angle_between(c.velocity()) / TICK * c.velocity().length();
+                n += 1;
+            }
+        }
+        (roll, slip[0], slip[1], turned / n as f32)
+    }
+
+    #[test]
+    fn a_clean_turn_leaves_no_rubber() {
+        let mut bad = vec![];
+        for (i, spec) in SPECS.iter().enumerate() {
+            // 80, 115 et 130 % : gommes Hard, Soft et Hyper-soft
+            for (speed, grip) in [(15.0, 1.0), (25.0, 1.0), (40.0, 1.0), (25.0, 0.8), (25.0, 1.15), (25.0, 1.3)] {
+                let (roll, front, rear, lateral) = steady_turn(i as u8, speed, grip);
+                println!("virage {} à {:.0} km/h gomme {grip} : roulis {roll:.1}°, avant {front:.2}, arrière {rear:.2}, {lateral:.1} m/s²", spec.name, speed * 3.6);
+                if roll > 6.0 || front.max(rear) > SKID {
+                    bad.push((spec.name, speed, grip));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn a_real_slide_still_leaves_rubber() {
+        let mut s = sim(vec![], 1);
+        s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model: 5, ..Default::default() });
+        run(&mut s, 1.0);
+        let c = car(&mut s, 0);
+        (c.vel, c.realistic, c.keys) = ([Vec3::Z * 22.0; NODES], true, LEFT);
+        run(&mut s, 0.5);
+        car(&mut s, 0).keys = LEFT | HANDBRAKE;
+        run(&mut s, 0.6);
+        let c = car(&mut s, 0);
+        let (fwd, up) = wheel_frame(&c.pos, 0, c.steer);
+        let slip = scrub(0, c.vel[node(0, 0, 1)], fwd, up);
+        println!("glissade au frein à main : {slip:.1}");
+        assert!(slip > SKID * 1.5);
+    }
+
+    #[test]
+    fn differentials_share_what_the_light_wheel_cannot_take() {
+        let sum = |d: Diff| d.split(4_000.0, [800.0, 3_500.0]).iter().map(|w| w.0).sum::<f32>();
+        println!("roue légère à 800 N : {:?}", [Diff::Open, Diff::Viscous, Diff::Torsen, Diff::Clutch].map(sum));
+        assert!(sum(Diff::Open) < sum(Diff::Viscous) && sum(Diff::Viscous) < sum(Diff::Torsen) && sum(Diff::Torsen) < sum(Diff::Clutch));
+        // Adhérence égale : moitié-moitié, sans patinage, pour tous.
+        assert_eq!(Diff::Open.split(2_000.0, [3_000.0; 2]), [(1_000.0, false); 2]);
+        assert_eq!(Diff::Clutch.split(2_000.0, [3_000.0; 2]), [(1_000.0, false); 2]);
     }
 
     #[test]

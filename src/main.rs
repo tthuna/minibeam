@@ -157,15 +157,17 @@ impl Replay {
                 }
                 let (fwd, up) = wheel_frame(&view.points, w, view.steer);
                 let v = self.wheels[w];
-                let sideways = v.dot(up.cross(fwd)).abs();
+                let scrub = if v.length() > 2.0 { scrub(w, v, fwd, up) } else { 0.0 };
                 let locked = match self.wheelslip(w) {
                     Slip::None => 0.0,
                     Slip::Locked => (v.length() / 8.0).min(1.0),
                     Slip::Spinning => 0.75,
                 };
-                let slip = ((sideways - 1.2) / 4.0).clamp(0.0, 1.0).max(locked);
+                // Un pneu crisse près de sa limite, mais ne marque la route que s'il glisse pour de bon.
+                let slip = ((scrub - SKID) / 1.8).clamp(0.0, 1.0).max(locked);
+                let squeal = ((scrub - 0.9) / 2.0).clamp(0.0, 1.0).max(locked);
                 let surface = track::current().surface(center.x, center.z);
-                Some(Contact { car: id, wheel: w, center, velocity: v, slip, surface })
+                Some(Contact { car: id, wheel: w, center, velocity: v, slip, squeal, surface })
             })
             .collect()
     }
@@ -309,7 +311,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             for c in &contacts {
                 effects.wheel(c, dt);
                 if matches!(c.surface, Surface::Asphalt | Surface::Kerb) {
-                    skid = skid.max(c.slip);
+                    skid = skid.max(c.squeal);
                 } else if id == me {
                     let loud = if c.surface == Surface::Gravel { 0.25 } else { 0.08 };
                     gravel += loud * (c.velocity.length() / 15.0).min(1.0);

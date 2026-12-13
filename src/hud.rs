@@ -34,6 +34,9 @@ pub struct Prefs {
     pub grip: u8,
 }
 
+/// Gommes proposées et adhérence de chacune, comme `Prefs::grip`.
+pub const COMPOUNDS: [(&str, u8); 4] = [("Hard", 6), ("Medium", 10), ("Soft", 13), ("Hyper-soft", 16)];
+
 impl Default for Prefs {
     fn default() -> Self {
         Prefs { tcs: true, abs: true, gauge: 0, view: 0, realistic: true, mirror: true, assist: 10, grip: 10 }
@@ -49,6 +52,17 @@ impl Prefs {
 
     pub fn save(&self) -> String {
         format!("{} {} {} {} {} {} {} {}", self.tcs as u8, self.abs as u8, self.gauge, self.view, self.realistic as u8, self.mirror as u8, self.assist, self.grip)
+    }
+
+    /// Gomme correspondant à l'adhérence réglée.
+    pub fn compound(&self) -> Option<usize> {
+        COMPOUNDS.iter().position(|c| c.1 == self.grip)
+    }
+
+    /// Gomme suivante ou précédente ; depuis un réglage personnalisé, la plus proche dans ce sens.
+    pub fn next_compound(&mut self, step: i32) {
+        let next = if step > 0 { COMPOUNDS.iter().find(|c| c.1 > self.grip) } else { COMPOUNDS.iter().rev().find(|c| c.1 < self.grip) };
+        self.grip = next.unwrap_or(if step > 0 { &COMPOUNDS[0] } else { &COMPOUNDS[3] }).1;
     }
 
     /// Bits joints aux touches envoyées à l'hôte.
@@ -334,6 +348,24 @@ mod tests {
         assert_eq!(Prefs::parse(""), Prefs::default());
         assert_eq!(Prefs::parse("9 x 77 -1"), Prefs::default());
         assert_eq!((p.bits(), Prefs::default().bits()), (NO_TCS, 0));
+    }
+
+    #[test]
+    fn compounds_cycle_both_ways_and_from_a_custom_grip() {
+        let mut p = Prefs::default();
+        assert_eq!(p.compound(), Some(1));
+        let mut seen = vec![];
+        for _ in 0..4 {
+            p.next_compound(1);
+            seen.push(p.compound().unwrap());
+        }
+        assert_eq!(seen, [2, 3, 0, 1]);
+        p.grip = 8;
+        assert_eq!(p.compound(), None);
+        p.next_compound(-1);
+        assert_eq!(p.compound(), Some(0));
+        p.next_compound(-1);
+        assert_eq!(p.compound(), Some(3));
     }
 
     #[test]

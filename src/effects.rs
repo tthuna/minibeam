@@ -34,6 +34,8 @@ pub struct Contact {
     pub velocity: Vec3,
     /// Glissement, de 0 à 1.
     pub slip: f32,
+    /// Crissement, de 0 à 1.
+    pub squeal: f32,
     pub surface: Surface,
 }
 
@@ -43,7 +45,7 @@ impl Effects {
         let speed = c.velocity.length();
         let hard = matches!(c.surface, Surface::Asphalt | Surface::Kerb);
         // Sur terre, rouler suffit à soulever de la poussière.
-        let amount = if hard { (c.slip - 0.25) * 1.3 } else { (speed / 22.0).min(1.0) };
+        let amount = if hard { c.slip } else { (speed / 22.0).min(1.0) };
         if amount <= 0.0 || speed < 1.0 {
             self.trail.remove(&key);
             return;
