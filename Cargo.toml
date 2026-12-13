@@ -1,6 +1,6 @@
 [package]
 name = "minibeam"
-version = "0.5.1-c"
+version = "0.5.1-d"
 edition = "2021"
 default-run = "minibeam"
 

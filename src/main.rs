@@ -44,8 +44,6 @@ enum Slip {
 /// Régime au ralenti, et chute du régime embrayage ouvert, en tours par minute et par seconde.
 const IDLE: f32 = 900.0;
 const COAST: f32 = 2_800.0;
-/// Durée pendant laquelle le régime se maintient quand le joueur débraye, en secondes.
-const HOLD: f32 = 1.5;
 
 /// Déplacement de la caméra voulu par le joueur, à la souris.
 struct FreeCamera {
@@ -130,8 +128,8 @@ struct Replay {
     engaged: u8,
     throttle: bool,
     model: u8,
-    /// Durée depuis que la pédale d'embrayage est enfoncée, en secondes.
-    clutch: Option<f32>,
+    /// Pédale d'embrayage enfoncée.
+    clutch: bool,
     keys: u8,
     limits: u8,
     boost: f32,
@@ -197,7 +195,7 @@ impl Replay {
         self.throttle = b.keys & THROTTLE != 0 && !b.shifting;
         let launch = if self.throttle && self.speed.abs() < 5.0 { 3200.0 } else { 0.0 };
         (self.manual, self.engaged, self.model) = (b.gear, b.engaged, b.look.model);
-        self.clutch = b.clutch.then(|| self.clutch.unwrap_or(0.0) + dt);
+        self.clutch = b.clutch;
         // Roues qui patinent : le moteur s'emballe.
         let flare = if (0..4).any(|w| self.wheelslip(w) == Slip::Spinning) { 1500.0 } else { 0.0 };
         let (shifting, engaged) = (b.shifting, b.engaged);
@@ -215,12 +213,9 @@ impl Replay {
 
     /// Fait évoluer le régime moteur ; `least` : régime tenu au démarrage, `flare` : emballement des roues.
     fn rev(&mut self, shifting: bool, engaged: u8, flare: f32, least: f32, dt: f32) {
-        let open = engaged + 1 == NEUTRAL || self.clutch.is_some();
+        let open = engaged + 1 == NEUTRAL || self.clutch;
         let revving = open && self.throttle;
-        let (target, fall) = if !revving && self.clutch.is_some_and(|t| t < HOLD) {
-            // Débrayé par le joueur : le régime l'attend, le temps de changer de rapport.
-            (self.rpm, 0.0)
-        } else if shifting || open {
+        let (target, fall) = if shifting || open {
             // Embrayage ouvert, gaz relâchés : le moteur ralentit seul, retenu par son volant d'inertie.
             (if revving { REDLINE } else { IDLE }, COAST)
         } else {
@@ -609,20 +604,25 @@ mod tests {
         assert!(c.orbit(eye, target).distance(eye) < 0.02 && !c.returning);
     }
 
-    /// Boîte complète : le régime ne baisse pas pendant qu'on débraye, et monte si l'on accélère.
+    /// Boîte complète, débrayé : le régime descend gaz relâchés jusqu'au ralenti, et monte si l'on accélère.
     #[test]
-    fn engine_speed_holds_while_the_clutch_is_down() {
-        let mut r = Replay { rpm: 6000.0, speed: 16.0, clutch: Some(0.2), ..Default::default() };
-        for gear in [0, 0, 1, 1, 1] {
-            r.rev(false, gear, 0.0, 0.0, 0.1);
+    fn engine_speed_follows_the_throttle_while_the_clutch_is_down() {
+        let mut r = Replay { rpm: 6000.0, speed: 16.0, clutch: true, ..Default::default() };
+        for _ in 0..30 {
+            r.rev(false, 0, 0.0, 0.0, 1.0 / 60.0);
         }
-        assert_eq!(r.rpm, 6000.0);
+        assert!((4_400.0..4_800.0).contains(&r.rpm)); // une demi-seconde
         r.throttle = true;
         for _ in 0..6 {
             r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
         }
-        assert!(r.rpm > 6_300.0);
-        (r.throttle, r.clutch) = (false, None);
+        assert!(r.rpm > 5_000.0);
+        r.throttle = false;
+        for _ in 0..180 {
+            r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
+        }
+        assert!((r.rpm - IDLE).abs() < 30.0);
+        r.clutch = false;
         for _ in 0..60 {
             r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
         }

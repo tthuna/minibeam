@@ -14,7 +14,7 @@ Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour condui
 
 Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte et `A` descend, dans l'ordre R, N, 1 à 5 ou 6 selon la boîte du vrai modèle ; la marche arrière s'engage presque à l'arrêt, et le frein ne fait que freiner. En automatique, garder le frein à l'arrêt fait reculer.
 
-Avec **Manuelle + embrayage**, il faut tenir `Maj gauche` pour changer de rapport : rien ne coupe les gaz, et le régime ne baisse pas tant que l'embrayage est enfoncé.
+Avec **Manuelle + embrayage**, il faut tenir `Maj gauche` pour changer de rapport : rien ne coupe les gaz, et, embrayage enfoncé, le régime monte avec l'accélérateur et redescend dès qu'on le lâche.
 
 Clic maintenu et souris tournent la caméra, la molette l'éloigne, `V` la recentre.
 
