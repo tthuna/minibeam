@@ -20,7 +20,7 @@ On y choisit aussi :
 - **Aide au redressement** (physique réaliste) : à 100 %, le volant contre-braque de lui-même et rattrape les glissades ; plus bas, la voiture glisse davantage et c'est au joueur de contre-braquer. Frein à main tiré, l'aide se coupe, pour lancer un drift.
 - **Adhérence** : de 50 à 150 %, dans les deux physiques.
 - **Rétroviseur** : affiché en haut de l'écran, ou masqué.
-- **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar.
+- **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar. Les Skyline GT-R ont en plus le cadran du couple envoyé aux roues avant, en kg·m.
 - **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.
 - **Antiblocage (ABS)** : coupé, un frein gardé enfoncé bloque les roues ; il faut freiner par impulsions. Activé, il laisse tourner pendant le freinage.
 

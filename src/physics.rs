@@ -151,6 +151,9 @@ const PEAK: f32 = 0.125;
 /// Braquage maximal en contre-braquant, en radians (52 degrés, comme une voiture de drift).
 const LOCK: f32 = 0.9;
 
+/// Force aux deux roues avant (N) vers couple sur l'arbre avant (kg·m), avec un pont de 4,11 comme une GT-R.
+const FRONT_SHAFT: f32 = WHEEL_RADIUS / 4.11 / 9.806_65;
+
 /// Part de l'aide qui reste pendant une glissade lancée au frein à main.
 const DRIFT_HELP: f32 = 0.5;
 
@@ -222,6 +225,8 @@ pub struct Car {
     pub lights: bool,
     /// Pression du turbo, de 0 à 1.
     pub boost: f32,
+    /// Couple envoyé aux roues avant, en kg·m sur l'arbre avant.
+    pub front_torque: f32,
     /// Pression de freinage : au-delà de 1, les roues se bloquent sans ABS.
     brake: f32,
     /// Roues à la limite d'adhérence : bits 0 à 3 au freinage, 4 à 7 à l'accélération.
@@ -311,6 +316,7 @@ impl Car {
             look,
             lights: false,
             boost: 0.0,
+            front_torque: 0.0,
             brake: 0.0,
             limits: 0,
         }
@@ -499,6 +505,7 @@ impl Car {
         let braking = key(BRAKE) && !reversing;
         self.brake = if braking { (self.brake + 2.2 * DT).min(1.3) } else { (self.brake - 8.0 * DT).max(0.0) };
         self.limits = 0;
+        let mut pulled = 0.0; // force motrice des roues avant
 
         for (i, (side, plane)) in WHEELS.into_iter().enumerate() {
             let (hub, strut) = (node(side, 0, plane), node(side, 1, plane));
@@ -577,6 +584,9 @@ impl Car {
                         drive = drive.signum() * room;
                     }
                 }
+                if !rear {
+                    pulled += drive.max(0.0);
+                }
                 let mut long = drive - v_long.clamp(-1.0, 1.0) * (80.0 + drag * load);
                 if braking {
                     // Juste avant le blocage, un freinage bien dosé bat légèrement l'ABS.
@@ -589,6 +599,8 @@ impl Car {
             self.force[hub] += tyre + normal * load * 0.5;
             self.force[strut] += normal * load * 0.5;
         }
+        // Lissage d'un dixième de seconde, comme l'aiguille d'un manomètre
+        self.front_torque += (pulled * FRONT_SHAFT - self.front_torque) * (DT * 10.0).min(1.0);
     }
 
     fn integrate(&mut self, track: &Track, near: &[Obb]) {
@@ -1124,6 +1136,29 @@ mod tests {
             let [low, normal, high] = [0.5, 1.0, 1.5].map(|g| (run_with(g, LEFT).0, run_with(g, BRAKE).1));
             println!("réaliste {realistic}, adhérence 50/100/150 % : {low:.1?} {normal:.1?} {high:.1?} (degrés tournés, m/s après freinage)");
             assert!(low.0 < normal.0 && normal.0 < high.0 && low.1 > normal.1 && normal.1 > high.1);
+        }
+    }
+
+    #[test]
+    fn skyline_front_torque_follows_the_throttle() {
+        for name in ["R32", "R34", "AE86"] {
+            let model = SPECS.iter().position(|s| s.name.contains(name)).unwrap() as u8;
+            let mut s = sim(vec![], 1);
+            s.spawn(0, vec3(0.0, 0.5, 0.0), 0.0, Look { model, ..Default::default() });
+            run(&mut s, 1.0);
+            let idle = car(&mut s, 0).front_torque;
+            car(&mut s, 0).keys = THROTTLE;
+            let mut peak = 0.0f32;
+            for _ in 0..180 {
+                s.tick();
+                peak = peak.max(car(&mut s, 0).front_torque);
+            }
+            car(&mut s, 0).keys = 0;
+            run(&mut s, 1.0);
+            let lifted = car(&mut s, 0).front_torque;
+            println!("couple avant {name} : repos {idle:.1}, maximum {peak:.1}, gaz lâchés {lifted:.1} kg·m");
+            assert!(idle < 0.1 && lifted < 0.1);
+            assert!(if name == "AE86" { peak == 0.0 } else { (10.0..45.0).contains(&peak) });
         }
     }
 

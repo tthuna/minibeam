@@ -56,6 +56,7 @@ struct Replay {
     keys: u8,
     limits: u8,
     boost: f32,
+    front_torque: f32,
     /// Avancement de l'allumage des phares, de 0 à 1.
     lights: f32,
     /// Violence du dernier choc, en m/s perdus d'un tick à l'autre ; remis à zéro une fois joué.
@@ -103,7 +104,7 @@ impl Replay {
             self.speed = moved.dot(forward(&b.points)) / (span * TICK);
             self.wheels = std::array::from_fn(|w| velocity(a, b, |s| s.points[NODES + w]));
         }
-        (self.keys, self.limits, self.boost) = (b.keys, b.limits, b.boost);
+        (self.keys, self.limits, self.boost, self.front_torque) = (b.keys, b.limits, b.boost, b.front_torque);
         let step = dt / lamps::duration(b.look.model);
         self.lights = if b.lights { (self.lights + step).min(1.0) } else { (self.lights - step).max(0.0) };
         for w in 0..4 {
@@ -373,6 +374,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             gear: mine_now.gear,
             model: app.look.model,
             boost: mine_now.boost,
+            front_torque: mine_now.front_torque,
             throttle: mine_now.throttle,
             active: (mine_now.limits & 15 != 0, mine_now.limits >> 4 != 0),
             lights,

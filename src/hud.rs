@@ -67,6 +67,8 @@ pub struct Reading {
     pub model: u8,
     /// Pression de suralimentation, de 0 à 1.
     pub boost: f32,
+    /// Couple aux roues avant, en kg·m.
+    pub front_torque: f32,
     pub throttle: bool,
     /// Intervention en cours de l'ABS et du TCS.
     pub active: (bool, bool),
@@ -88,6 +90,9 @@ impl Reading {
         if self.boost > 0.02 || self.throttle { self.boost * max } else { -0.6 }
     }
 }
+
+/// Fin de l'échelle du couple avant, en kg·m.
+const TORQUE_MAX: f32 = 50.0;
 
 fn polar(angle: f32) -> Vec2 {
     Vec2::from_angle(angle.to_radians())
@@ -129,11 +134,20 @@ fn boost_dial(ui: &Ui, at: (f32, f32), r: f32, me: &Reading) {
     ui.text(&ui.medium, "bar", (at.0, at.1 + r * 0.90), r * 0.24, 0.5, DIM);
 }
 
+/// Couple aux roues avant en kg·m, gradué jusqu'à 50 : l'instrument propre aux Skyline GT-R.
+fn torque_dial(ui: &Ui, at: (f32, f32), r: f32, me: &Reading) {
+    dial(ui, at, r, me.front_torque, (0.0, TORQUE_MAX), 10.0, &|v| format!("{v:.0}"), f32::MAX);
+    ui.text(&ui.medium, "AVANT", (at.0, at.1 - r * 0.30), r * 0.20, 0.5, DIM);
+    ui.text(&ui.bold, &format!("{:.0}", me.front_torque), (at.0, at.1 + r * 0.62), r * 0.36, 0.5, YELLOW);
+    ui.text(&ui.medium, "kg·m", (at.0, at.1 + r * 0.90), r * 0.24, 0.5, DIM);
+}
+
 /// Compteurs, en bas à droite, dans le style choisi.
 pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
     let k = Ui::scale();
     let (w, h) = (screen_width() / k, screen_height() / k);
     let turbo = SPECS[me.model as usize].boost > 0.0;
+    let torque = SPECS[me.model as usize].name.contains("Skyline");
     let speed = format!("{:.0}", me.kmh());
     let part = (me.rpm / REDLINE).clamp(0.0, 1.0);
     // Bord gauche des compteurs, où se placent les voyants
@@ -148,7 +162,10 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
             if turbo {
                 boost_dial(ui, (w - 515.0, h - 76.0), 56.0, me);
             }
-            w - if turbo { 590.0 } else { 450.0 }
+            if torque {
+                torque_dial(ui, (w - 655.0, h - 76.0), 56.0, me);
+            }
+            w - if torque { 730.0 } else if turbo { 590.0 } else { 450.0 }
         }
         2 => {
             let (x, y, width) = (w - 396.0, h - 106.0, 380.0);
@@ -177,6 +194,14 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
                 ui.text(&ui.medium, "TURBO", (x + 10.0, y - 14.0), 17.0, 0.0, DIM);
                 ui.text(&ui.bold, &format!("{:.2} bar", me.bar()).replace('.', ","), (x + width - 10.0, y - 13.0), 19.0, 1.0, WHITE);
             }
+            if torque {
+                let y = y - 34.0;
+                draw_rectangle(x * k, (y - 34.0) * k, width * k, 28.0 * k, PANEL);
+                draw_rectangle((x + 72.0) * k, (y - 24.0) * k, 220.0 * k, 8.0 * k, FAINT);
+                draw_rectangle((x + 72.0) * k, (y - 24.0) * k, 220.0 * (me.front_torque / TORQUE_MAX).clamp(0.0, 1.0) * k, 8.0 * k, YELLOW);
+                ui.text(&ui.medium, "AVANT", (x + 10.0, y - 14.0), 17.0, 0.0, DIM);
+                ui.text(&ui.bold, &format!("{:.0} kg·m", me.front_torque), (x + width - 10.0, y - 13.0), 19.0, 1.0, WHITE);
+            }
             x - 12.0
         }
         3 => {
@@ -188,6 +213,9 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
             ui.text(&ui.medium, &format!("{:.0} tr/min", (me.rpm / 50.0).round() * 50.0), (w - 26.0, h - 94.0), 17.0, 1.0, WHITE);
             if turbo {
                 ui.text(&ui.medium, &format!("turbo {:.1} bar", me.bar()).replace('.', ","), (w - 26.0, h - 116.0), 17.0, 1.0, WHITE);
+            }
+            if torque {
+                ui.text(&ui.medium, &format!("couple avant {:.0} kg·m", me.front_torque), (w - 26.0, h - 138.0), 17.0, 1.0, WHITE);
             }
             w - 236.0
         }
@@ -213,7 +241,10 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
             if turbo {
                 boost_dial(ui, (w - 308.0, h - 76.0), 56.0, me);
             }
-            w - if turbo { 384.0 } else { 246.0 }
+            if torque {
+                torque_dial(ui, (w - 448.0, h - 76.0), 56.0, me);
+            }
+            w - if torque { 524.0 } else if turbo { 384.0 } else { 246.0 }
         }
     };
     // Voyants : gris au repos, jaune quand l'aide intervient, rouge quand elle est coupée
@@ -308,7 +339,7 @@ mod tests {
     #[test]
     fn boost_reads_vacuum_then_full_pressure() {
         let model = SPECS.iter().position(|s| s.name.contains("F40")).unwrap() as u8;
-        let mut r = Reading { speed: 0.0, rpm: 900.0, gear: 0, model, boost: 0.0, throttle: false, active: (false, false), lights: false };
+        let mut r = Reading { speed: 0.0, rpm: 900.0, gear: 0, model, boost: 0.0, front_torque: 0.0, throttle: false, active: (false, false), lights: false };
         assert!(r.bar() < 0.0);
         (r.boost, r.throttle) = (1.0, true);
         assert_eq!(r.bar(), SPECS[model as usize].boost);
