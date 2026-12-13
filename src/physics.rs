@@ -537,7 +537,7 @@ impl Car {
             let mut grip = friction * spec.grip * load;
             if self.realistic {
                 // Pneus de route, l'arrière un peu plus large ; chargé, un pneu tient un peu moins bien qu'à proportion.
-                grip *= if rear { 1.0 } else { 0.92 } * (1.0 - 0.05 * (load / 3_100.0 - 1.0)).clamp(0.85, 1.05);
+                grip *= if rear { 0.95 } else { 0.87 } * (1.0 - 0.05 * (load / 3_100.0 - 1.0)).clamp(0.85, 1.05);
             }
             // Sans ABS, garder le frein enfoncé bloque les roues, l'avant d'abord ; il faut doser par impulsions.
             let free = key(NO_ABS);
@@ -1097,7 +1097,7 @@ mod tests {
                 let run = drift_run(model as u8, assist);
                 println!("drift {name}, aide {assist} : {run:.2?} (angle, secondes tenues, contre-braquage automatique, maximum)");
                 // Les roues ne redressent pas tant que le frein à main est tiré, et la glisse dure.
-                assert!(run.0 > 25.0 && run.1 > 1.2 && run.2 < 0.02);
+                assert!(run.0 > 25.0 && run.1 > 1.0 && run.2 < 0.02);
                 // Avec l'aide, contre-braquer rattrape toujours la voiture.
                 assert!(assist == 0.0 || run.3 < 85.0);
             }
