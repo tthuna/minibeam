@@ -12,11 +12,13 @@ use std::time::{Duration, Instant};
 /// Port distinct en débogage, pour tester à côté du vrai jeu.
 pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
-const MAGIC: &[u8; 3] = b"MB7";
+const MAGIC: &[u8; 3] = b"MB8";
 /// Bit ajouté au rapport quand les phares sont allumés, et au circuit quand il fait nuit.
 const LIT: u8 = 128;
-/// Magie, joueur, voiture, tick, braquage, touches, rapport, circuit, apparence, roues à la limite, turbo
-const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 3 + 1 + 1;
+/// Bit ajouté au rapport en conduite réaliste.
+const REAL: u8 = 64;
+/// Magie, joueur, voiture, tick, braquage, touches, rapport, circuit, apparence, roues à la limite, turbo, rapport engagé
+const HEADER: usize = 3 + 1 + 1 + 4 + 4 + 1 + 1 + 1 + 3 + 1 + 1 + 1;
 const SNAPSHOT_LEN: usize = HEADER + 12 + POINTS * 6;
 
 /// Circuit de la partie hébergée ici ; le changer remet tout le monde au départ.
@@ -40,6 +42,9 @@ pub struct Snapshot {
     pub limits: u8,
     /// Pression du turbo, de 0 à 1.
     pub boost: f32,
+    /// Rapport engagé, 0 pour la première, et passage automatique en cours.
+    pub engaged: u8,
+    pub shifting: bool,
     pub points: [Vec3; POINTS],
 }
 
@@ -50,7 +55,7 @@ fn encode(you: usize, id: usize, tick: u32, map: u8, car: &Car) -> Vec<u8> {
     out.extend([you as u8, id as u8]);
     out.extend(tick.to_le_bytes());
     out.extend(car.steer.to_le_bytes());
-    out.extend([car.keys, car.gear | car.lights as u8 * LIT, map, car.look.model, car.look.paint, car.look.wheels, car.limits, (car.boost * 255.0) as u8]);
+    out.extend([car.keys, car.gear | car.lights as u8 * LIT, map, car.look.model, car.look.paint, car.look.wheels, car.limits, (car.boost * 255.0) as u8, car.engaged | car.is_shifting() as u8 * LIT]);
     for v in points[0].to_array() {
         out.extend(v.to_le_bytes());
     }
@@ -94,6 +99,8 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
         look: look(&b[16..19])?,
         limits: b[19],
         boost: b[20] as f32 / 255.0,
+        engaged: (b[21] & !LIT).min(GEARS - 1),
+        shifting: b[21] & LIT != 0,
         points: std::array::from_fn(|p| {
             let i = HEADER + 12 + p * 6;
             origin + vec3(mm(i), mm(i + 2), mm(i + 4))
@@ -101,9 +108,19 @@ pub fn decode(b: &[u8]) -> Option<Snapshot> {
     })
 }
 
-pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, gear: u8, lights: bool, look: Look) {
+/// Réglages du joueur, joints à ses touches.
+#[derive(Clone, Copy, Default)]
+pub struct Setup {
+    /// 0 : boîte automatique ; sinon rapport choisi.
+    pub gear: u8,
+    pub lights: bool,
+    pub realistic: bool,
+}
+
+pub fn send_keys(socket: &UdpSocket, host: SocketAddr, keys: u8, setup: Setup, look: Look) {
+    let gear = setup.gear | setup.lights as u8 * LIT | setup.realistic as u8 * REAL;
     // Une perte est sans effet : l'état complet repart à l'image suivante.
-    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear | lights as u8 * LIT, look.model, look.paint, look.wheels], host);
+    let _ = socket.send_to(&[MAGIC[0], MAGIC[1], MAGIC[2], keys, gear, look.model, look.paint, look.wheels], host);
 }
 
 /// Vide la file de réception d'un socket non bloquant.
@@ -161,7 +178,8 @@ fn serve(socket: UdpSocket) {
             }
             if let Some(car) = &mut sim.cars[slot] {
                 car.keys = keys;
-                car.gear = (gear & !LIT).min(GEARS);
+                car.gear = (gear & !(LIT | REAL)).min(GEARS);
+                car.realistic = gear & REAL != 0;
                 car.lights = gear & LIT != 0;
             }
         });
@@ -212,8 +230,8 @@ mod tests {
         sockets[0].send_to(b"n'importe quoi", host).unwrap();
         let mut last: [[Option<Snapshot>; 2]; 2] = Default::default();
         for _ in 0..180 {
-            send_keys(&sockets[0], host, THROTTLE, 2, true, Look { model: 2, paint: 3, wheels: 1 });
-            send_keys(&sockets[1], host, 0, 0, false, Look::default());
+            send_keys(&sockets[0], host, THROTTLE, Setup { gear: 2, lights: true, realistic: true }, Look { model: 2, paint: 3, wheels: 1 });
+            send_keys(&sockets[1], host, 0, Setup::default(), Look::default());
             for (s, seen) in sockets.iter().zip(&mut last) {
                 receive(s, |d, _| {
                     let snap = decode(d).expect("paquet valide");
@@ -231,7 +249,7 @@ mod tests {
         assert!(moved(driver) > 5.0 && moved(1 - driver) < 1.5);
         assert_eq!(get(1, driver).look, Look { model: 2, paint: 3, wheels: 1 });
         assert_eq!((get(1, driver).keys, get(1, driver).gear), (THROTTLE, 2));
-        assert_eq!(get(0, 1 - driver).gear, 0);
+        assert_eq!((get(0, 1 - driver).gear, get(1, driver).engaged, get(1, driver).shifting), (0, 1, false));
         assert_eq!((get(1, driver).lights, get(0, 1 - driver).lights, get(1, driver).night), (true, false, false));
         assert!(decode(b"MB2").is_none());
 
@@ -241,7 +259,7 @@ mod tests {
         HOST_NIGHT.store(true, Ordering::Relaxed);
         let mut latest = None;
         for _ in 0..90 {
-            send_keys(&sockets[1], host, 0, 0, false, Look::default());
+            send_keys(&sockets[1], host, 0, Setup::default(), Look::default());
             receive(&sockets[1], |d, _| latest = decode(d).filter(|s| s.car == s.you).or(latest.take()));
             std::thread::sleep(Duration::from_millis(16));
         }

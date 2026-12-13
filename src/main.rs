@@ -24,7 +24,7 @@ use macroquad::prelude::*;
 use menu::App;
 use net::Snapshot;
 use physics::*;
-use render::{CarView, Renderer, Scene};
+use render::{CarView, Mirror, Renderer, Scene};
 use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
 use track::Surface;
@@ -50,6 +50,8 @@ struct Replay {
     gear: usize,
     /// Rapport choisi par le joueur ; 0 en boîte automatique.
     manual: u8,
+    /// Rapport engagé, 0 pour la première.
+    engaged: u8,
     throttle: bool,
     keys: u8,
     limits: u8,
@@ -112,12 +114,14 @@ impl Replay {
             };
             self.spin[w] += rolling * dt / WHEEL_RADIUS;
         }
-        self.throttle = b.keys & THROTTLE != 0;
+        self.throttle = b.keys & THROTTLE != 0 && !b.shifting;
         let launch = if self.throttle && self.speed.abs() < 5.0 { 3200.0 } else { 0.0 };
-        self.manual = b.gear;
+        (self.manual, self.engaged) = (b.gear, b.engaged);
         // Roues qui patinent : le moteur s'emballe.
         let flare = if (0..4).any(|w| self.wheelslip(w) == Slip::Spinning) { 1500.0 } else { 0.0 };
-        let target = (drivetrain(self.speed, b.gear).1 + flare).max(launch).min(REDLINE);
+        // Entre deux rapports, gaz relâchés, le régime retombe.
+        let coast = if b.shifting { 0.75 } else { 1.0 };
+        let target = (drivetrain(self.speed, b.engaged + 1).1 * coast + flare).max(launch).min(REDLINE);
         self.rpm += (target - self.rpm) * (dt * 12.0).min(1.0);
         self.rpm = self.rpm.max(900.0);
         Some(CarView {
@@ -192,11 +196,9 @@ fn onboard(p: &[Vec3; POINTS], view: u8) -> (Vec3, Vec3, f32) {
 
 /// Joue les sons ponctuels d'une voiture : passage de rapport, décharge du turbo, chocs.
 fn one_shots(audio: &mut Audio, car: &mut Replay, model: u8, was_throttle: bool, gain: f32) {
-    let gear = drivetrain(car.speed, car.manual).0;
-    // Marge de 0,5 m/s : pas de va-et-vient pile sur un changement de rapport.
-    let settled = car.manual > 0 || gear_rpm(car.speed - 0.5).0 == gear_rpm(car.speed + 0.5).0;
+    let gear = car.engaged as usize;
     let turbo = SPECS[model as usize].boost > 0.0;
-    if gear != car.gear && settled {
+    if gear != car.gear {
         if gear > car.gear || car.manual > 0 {
             audio.play(Sound::Shift, 0.35 * gain);
         }
@@ -244,7 +246,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             lights = !lights;
             app.audio.play(Sound::Click, 0.6);
         }
-        net::send_keys(&socket, host, keys, gear, lights, app.look);
+        net::send_keys(&socket, host, keys, net::Setup { gear, lights, realistic: app.prefs.realistic }, app.look);
         net::receive(&socket, |data, from| {
             let Some(s) = net::decode(data).filter(|_| from == host) else { return };
             // L'hôte a redémarré : ses ticks repartent de zéro.
@@ -330,7 +332,12 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
                     (eye.with_y(eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.2)), target, fov + wide * 0.5)
                 }
             };
-            app.renderer.draw(&Scene { garage: false, night: night == Some(true), eye, target, fov, cars: &cars, sprites: &sprites });
+            // Œil du rétroviseur : au-dessus de la lunette arrière, vers l'arrière
+            let flat = f.with_y(0.0).normalize_or_zero();
+            let back = center(p) + Vec3::Y * 0.85 - flat * 1.2;
+            let mirror = Mirror { eye: back, target: back - forward(p) * 10.0 - Vec3::Y * 0.35, fov: 0.36, hidden: mine };
+            let mirror = Some(mirror).filter(|_| app.prefs.mirror);
+            app.renderer.draw(&Scene { garage: false, night: night == Some(true), eye, target, fov, cars: &cars, sprites: &sprites, hidden: None, mirror });
             let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
             app.audio.update(&sounds, &Listener { me, ear: eye, right, speed, gravel: gravel.min(1.0) }, dt);
         } else {
@@ -349,11 +356,14 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             active: (mine_now.limits & 15 != 0, mine_now.limits >> 4 != 0),
             lights,
         };
+        if app.prefs.mirror && mine.is_some() {
+            hud::mirror(&app.renderer.mirror());
+        }
         hud::dashboard(ui, &app.prefs, &reading);
         hud::minimap(track::current(), &cars, mine);
         if get_time() - changed < 1.5 {
             let name = format!("Vue : {}", hud::VIEWS[app.prefs.view as usize]);
-            ui.text(&ui.bold, &name, (screen_width() / k / 2.0, 80.0), 30.0, 0.5, YELLOW);
+            ui.text(&ui.bold, &name, (screen_width() / k / 2.0, 160.0), 30.0, 0.5, YELLOW);
         }
         if cars.len() > 1 {
             ui.text(&ui.medium, &format!("{} joueurs", cars.len()), (26.0, 40.0), 24.0, 0.0, WHITE);
@@ -362,14 +372,14 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             let help = app.controls.help();
             let width = |line: &String| measure_text(line, Some(&ui.medium), (20.0 * k).round().max(1.0) as u16, 1.0).width;
             let (w, h) = (help.iter().map(width).fold(0.0, f32::max) + 24.0 * k, 10.0 + 26.0 * help.len() as f32);
-            draw_rectangle(14.0 * k, 96.0 * k, w, h * k, Color::new(0.02, 0.035, 0.07, 0.72));
+            draw_rectangle(14.0 * k, 136.0 * k, w, h * k, Color::new(0.02, 0.035, 0.07, 0.72));
             for (i, line) in help.iter().enumerate() {
-                ui.text(&ui.medium, line, (26.0, 120.0 + 26.0 * i as f32), 20.0, 0.0, WHITE);
+                ui.text(&ui.medium, line, (26.0, 160.0 + 26.0 * i as f32), 20.0, 0.0, WHITE);
             }
         }
         if get_time() - last_packet > 1.5 {
             let text = format!("Pas de réponse de {host} : vérifie l'IP et le pare-feu de l'hôte (UDP {})", net::PORT);
-            ui.text(&ui.medium, &text, (26.0, 76.0), 24.0, 0.0, Color::new(1.0, 0.4, 0.35, 1.0));
+            ui.text(&ui.medium, &text, (26.0, 220.0), 24.0, 0.0, Color::new(1.0, 0.4, 0.35, 1.0));
         }
         #[cfg(debug_assertions)]
         dev::shot();

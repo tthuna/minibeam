@@ -7,7 +7,7 @@ use crate::track::{self, Track, BLOCK, COLUMNS, MAPS, TILE};
 use macroquad::miniquad::*;
 use std::cell::{Ref, RefCell};
 use macroquad::math::Vec3Swizzles;
-use macroquad::prelude::{get_internal_gl, vec3, vec4, Color, Image, Mat3, Mat4, Vec2, Vec3, Vec4};
+use macroquad::prelude::{get_internal_gl, Texture2D, vec3, vec4, Color, Image, Mat3, Mat4, Vec2, Vec3, Vec4};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -113,7 +113,23 @@ pub struct Scene<'a> {
     pub cars: &'a [CarView],
     /// Quadrilatères, 4 sommets chacun.
     pub sprites: &'a [Vertex],
+    /// Voiture à ne pas dessiner, sauf son ombre.
+    pub hidden: Option<usize>,
+    pub mirror: Option<Mirror>,
 }
+
+/// Vue supplémentaire, rendue dans la texture du rétroviseur.
+pub struct Mirror {
+    pub eye: Vec3,
+    pub target: Vec3,
+    /// Champ vertical, en radians.
+    pub fov: f32,
+    /// Voiture du joueur, qui cacherait la route.
+    pub hidden: Option<usize>,
+}
+
+/// Image du rétroviseur, aux proportions de hud::MIRROR et plus grande que l'affichage, pour lisser les bords.
+const MIRROR_SIZE: (u32, u32) = (1290, 324);
 
 #[repr(C)]
 struct Frame {
@@ -178,6 +194,8 @@ pub struct Renderer {
     sprite_pipeline: Pipeline,
     shadow_pass: RenderPass,
     shadow_map: TextureId,
+    mirror_pass: RenderPass,
+    mirror_image: TextureId,
     white: TextureId,
     sky: TextureId,
     garage_env: TextureId,
@@ -463,6 +481,8 @@ impl Renderer {
                 BlendFactor::Value(BlendValue::SourceAlpha),
                 BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
             )),
+            // L'image du rétroviseur reste opaque
+            alpha_blend: Some(BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One)),
             ..solid()
         };
         let sprite_pipeline = pipeline(ctx, (shaders::SPRITE_VS, shaders::SPRITE_FS), false, &[], &[], blend);
@@ -479,6 +499,17 @@ impl Renderer {
         // Couleur inutilisée : sans elle, certains pilotes refusent le framebuffer.
         let shadow_color = ctx.new_render_texture(target(TextureFormat::RGBA8));
         let shadow_pass = ctx.new_render_pass(shadow_color, Some(shadow_map));
+        let target = |format| TextureParams {
+            width: MIRROR_SIZE.0,
+            height: MIRROR_SIZE.1,
+            format,
+            min_filter: FilterMode::Linear,
+            mag_filter: FilterMode::Linear,
+            ..Default::default()
+        };
+        let mirror_image = ctx.new_render_texture(target(TextureFormat::RGBA8));
+        let mirror_depth = ctx.new_render_texture(target(TextureFormat::Depth));
+        let mirror_pass = ctx.new_render_pass(mirror_image, Some(mirror_depth));
 
         let ground_textures = GROUND.map(|b| texture(ctx, b)).to_vec();
         let corner = |x: f32, y: f32| Vertex { pos: vec3(x, y, 1.0), uv: Vec2::ZERO, normal: [0; 4], color: [0; 4] };
@@ -493,6 +524,8 @@ impl Renderer {
             sprite_pipeline,
             shadow_pass,
             shadow_map,
+            mirror_pass,
+            mirror_image,
             white: texture(ctx, &[]),
             sky: texture(ctx, asset!("textures/sky.jpg")),
             garage_env: texture(ctx, asset!("textures/garage_env.jpg")),
@@ -607,9 +640,6 @@ impl Renderer {
             let slot = &mut self.places.borrow_mut()[track::current_map() as usize];
             slot.get_or_insert_with(|| load_place(ctx, track::current()));
         }
-        let (w, h) = window::screen_size();
-        let projection = Mat4::perspective_rh_gl(scene.fov, w / h, 0.15, 5000.0);
-        let camera = projection * Mat4::look_at_rh(scene.eye, scene.target, Vec3::Y);
         let sun = if scene.garage { vec3(0.15, 0.98, 0.12).normalize() } else { SUN };
 
         // Zone d'ombre devant la caméra, calée sur la grille de texels pour ne pas scintiller
@@ -622,18 +652,8 @@ impl Renderer {
         let (near, far) = (-f.z - 150.0, -f.z + 150.0);
         let light = Mat4::orthographic_rh_gl(f.x - reach, f.x + reach, f.y - reach, f.y + reach, near, far) * view;
 
-        let (count, lamps, flares) = self.lamps(scene);
-        let sprites = [scene.sprites, &flares].concat();
-        let frame = |base: Mat4, model: Mat4| Frame {
-            mvp: base * model,
-            model,
-            light,
-            eye: scene.eye.extend(0.0),
-            sun: sun.extend(scene.garage as u8 as f32),
-            night: vec4((scene.night && !scene.garage) as u8 as f32, count as f32, 0.0, 0.0),
-            lamps,
-        };
         let envmap = if scene.garage { self.garage_env } else { self.sky };
+        let (frame, _) = self.frames(scene, light, sun);
 
         ctx.begin_pass(Some(self.shadow_pass), PassAction::clear_color(1.0, 1.0, 1.0, 1.0));
         ctx.apply_pipeline(&self.object_shadow);
@@ -641,17 +661,49 @@ impl Renderer {
         self.draw_objects(ctx, scene, &frame, light, true, self.white, envmap);
         ctx.end_render_pass();
 
+        if let Some(m) = &scene.mirror {
+            ctx.begin_pass(Some(self.mirror_pass), PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
+            let behind = Scene { eye: m.eye, target: m.target, fov: m.fov, hidden: m.hidden, mirror: None, ..*scene };
+            self.view(ctx, &behind, light, sun, MIRROR_SIZE.0 as f32 / MIRROR_SIZE.1 as f32);
+            ctx.end_render_pass();
+        }
+        ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
+        let (w, h) = window::screen_size();
+        self.view(ctx, scene, light, sun, w / h);
+        ctx.end_render_pass();
+    }
+
+    pub fn mirror(&self) -> Texture2D {
+        Texture2D::from_miniquad_texture(self.mirror_image)
+    }
+
+    /// Réglages communs à tous les objets d'une vue, et halos des phares vus de son œil.
+    fn frames(&self, scene: &Scene, light: Mat4, sun: Vec3) -> (impl Fn(Mat4, Mat4) -> Frame, Vec<Vertex>) {
+        let (count, lamps, flares) = self.lamps(scene);
+        let eye = scene.eye.extend(0.0);
+        let sun = sun.extend(scene.garage as u8 as f32);
+        let night = vec4((scene.night && !scene.garage) as u8 as f32, count as f32, 0.0, 0.0);
+        (move |base: Mat4, model: Mat4| Frame { mvp: base * model, model, light, eye, sun, night, lamps }, flares)
+    }
+
+    /// Dessine la scène vue de son œil dans la passe en cours.
+    fn view(&self, ctx: &mut dyn RenderingBackend, scene: &Scene, light: Mat4, sun: Vec3, aspect: f32) {
+        let projection = Mat4::perspective_rh_gl(scene.fov, aspect, 0.15, 5000.0);
+        let camera = projection * Mat4::look_at_rh(scene.eye, scene.target, Vec3::Y);
+        let ahead = (scene.target - scene.eye).normalize_or_zero();
+        let envmap = if scene.garage { self.garage_env } else { self.sky };
+        let (frame, flares) = self.frames(scene, light, sun);
+        let sprites = [scene.sprites, &flares].concat();
         if !sprites.is_empty() {
             ctx.buffer_update(self.sprites.vertices, BufferSource::slice(&sprites));
         }
-        ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0));
         if !scene.garage {
             // Le ciel d'abord : miniquad coupe le test de profondeur quand on n'écrit pas la profondeur.
             ctx.apply_pipeline(&self.sky_pipeline);
             // Coin d'écran vers direction de vue
             let right = ahead.cross(Vec3::Y).normalize_or_zero();
             let tan = (scene.fov * 0.5).tan();
-            let rays = Mat3::from_cols(right * tan * w / h, right.cross(ahead) * tan, ahead);
+            let rays = Mat3::from_cols(right * tan * aspect, right.cross(ahead) * tan, ahead);
             draw_mesh(ctx, &self.screen, &frame(camera, Mat4::from_mat3(rays)), |_| vec![self.shadow_map, envmap]);
         }
         ctx.apply_pipeline(&self.object);
@@ -690,7 +742,6 @@ impl Renderer {
             ctx.draw(0, sprites.len() as i32 / 4 * 6, 1);
             unsafe { gl::glDepthMask(1) };
         }
-        ctx.end_render_pass();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -730,7 +781,10 @@ impl Renderer {
                 draw_visible(ctx, &self.place().scenery, &uniforms, images, seen);
             }
         }
-        for car in scene.cars {
+        for (id, car) in scene.cars.iter().enumerate() {
+            if scene.hidden == Some(id) && !shadow {
+                continue;
+            }
             let model = car_frame(&car.points, &rest);
             let inverse = model.inverse();
             let paint = PAINTS[car.look.paint as usize % PAINTS.len()].1;

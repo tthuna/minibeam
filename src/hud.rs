@@ -10,6 +10,9 @@ use macroquad::prelude::*;
 pub const GAUGES: [&str; 4] = ["Arc numérique", "Cadrans à aiguille", "Barre de course", "Discret"];
 pub const VIEWS: [&str; 3] = ["Poursuite", "Capot", "Devant la grille"];
 
+/// Taille du rétroviseur, en unités d'interface.
+pub const MIRROR: (f32, f32) = (430.0, 108.0);
+
 const PANEL: Color = Color::new(0.02, 0.035, 0.07, 0.72);
 const RED: Color = Color::new(1.0, 0.2, 0.15, 1.0);
 const FAINT: Color = Color::new(1.0, 1.0, 1.0, 0.14);
@@ -21,11 +24,15 @@ pub struct Prefs {
     pub abs: bool,
     pub gauge: u8,
     pub view: u8,
+    /// Conduite réaliste plutôt que classique.
+    pub realistic: bool,
+    /// Rétroviseur central.
+    pub mirror: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { tcs: true, abs: true, gauge: 0, view: 0 }
+        Prefs { tcs: true, abs: true, gauge: 0, view: 0, realistic: true, mirror: true }
     }
 }
 
@@ -33,11 +40,11 @@ impl Prefs {
     pub fn parse(text: &str) -> Self {
         let mut n = text.split_whitespace().map(|w| w.parse::<u8>().ok());
         let mut next = |count: usize, default: u8| n.next().flatten().filter(|v| (*v as usize) < count).unwrap_or(default);
-        Prefs { tcs: next(2, 1) == 1, abs: next(2, 1) == 1, gauge: next(GAUGES.len(), 0), view: next(VIEWS.len(), 0) }
+        Prefs { tcs: next(2, 1) == 1, abs: next(2, 1) == 1, gauge: next(GAUGES.len(), 0), view: next(VIEWS.len(), 0), realistic: next(2, 1) == 1, mirror: next(2, 1) == 1 }
     }
 
     pub fn save(&self) -> String {
-        format!("{} {} {} {}", self.tcs as u8, self.abs as u8, self.gauge, self.view)
+        format!("{} {} {} {} {} {}", self.tcs as u8, self.abs as u8, self.gauge, self.view, self.realistic as u8, self.mirror as u8)
     }
 
     /// Bits joints aux touches envoyées à l'hôte.
@@ -222,6 +229,17 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
     ui.text(&ui.bold, "FEUX", (x + 24.0, y + 18.0), 17.0, 0.5, ink);
 }
 
+/// Rétroviseur en haut de l'écran ; l'image est retournée, comme dans un miroir.
+pub fn mirror(image: &Texture2D) {
+    let k = Ui::scale();
+    let (w, h) = (MIRROR.0 * k, MIRROR.1 * k);
+    let (x, y, rim) = ((screen_width() - w) / 2.0, 12.0 * k, 4.0 * k);
+    draw_rectangle(x - rim, y - rim, w + rim * 2.0, h + rim * 2.0, Color::new(0.015, 0.016, 0.02, 1.0));
+    // Une cible de rendu est stockée de bas en haut : elle s'affiche déjà à l'endroit une fois retournée en y.
+    let params = DrawTextureParams { dest_size: Some(vec2(w, h)), flip_x: true, flip_y: true, ..Default::default() };
+    draw_texture_ex(image, x, y, WHITE, params);
+}
+
 /// Plan du circuit en bas à gauche, nord en haut ; `me` : indice du joueur dans `cars`.
 pub fn minimap(track: &Track, cars: &[CarView], me: Option<usize>) {
     let (path, stride) = track.path();
@@ -274,8 +292,10 @@ mod tests {
 
     #[test]
     fn preferences_survive_saving_and_damaged_files() {
-        let p = Prefs { tcs: false, abs: true, gauge: 2, view: 1 };
+        let p = Prefs { tcs: false, abs: true, gauge: 2, view: 1, realistic: false, mirror: false };
         assert_eq!(Prefs::parse(&p.save()), p);
+        // Fichier d'avant la conduite réaliste
+        assert_eq!(Prefs::parse("0 1 2 1"), Prefs { realistic: true, mirror: true, ..p });
         assert_eq!(Prefs::parse(""), Prefs::default());
         assert_eq!(Prefs::parse("9 x 77 -1"), Prefs::default());
         assert_eq!((p.bits(), Prefs::default().bits()), (NO_TCS, 0));

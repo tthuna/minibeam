@@ -78,11 +78,13 @@ fn parse_look(text: &str) -> Look {
 /// Lignes de la page Options qui suivent les volumes.
 const FULLSCREEN: usize = VOLUMES.len();
 const GEARBOX: usize = FULLSCREEN + 1;
-const TCS: usize = GEARBOX + 1;
+const PHYSICS: usize = GEARBOX + 1;
+const TCS: usize = PHYSICS + 1;
 const ABS: usize = TCS + 1;
 const GAUGE: usize = ABS + 1;
 const VIEW: usize = GAUGE + 1;
-const KEYS: usize = VIEW + 1;
+const MIRROR: usize = VIEW + 1;
+const KEYS: usize = MIRROR + 1;
 
 /// Volumes, plein écran, puis boîte et touches (absentes des fichiers d'avant la 0.5).
 fn parse_settings(text: &str) -> ([u8; VOLUMES.len()], bool, Controls) {
@@ -107,9 +109,11 @@ impl App {
         } else if row == GEARBOX {
             self.controls.manual = !self.controls.manual;
             self.audio.play(Sound::Shift, 0.5);
-        } else if (TCS..=VIEW).contains(&row) {
+        } else if (PHYSICS..=MIRROR).contains(&row) {
             let cycle = |v: &mut u8, n: usize| *v = (*v as i32 + step).rem_euclid(n as i32) as u8;
             match row {
+                PHYSICS => self.prefs.realistic = !self.prefs.realistic,
+                MIRROR => self.prefs.mirror = !self.prefs.mirror,
                 TCS => self.prefs.tcs = !self.prefs.tcs,
                 ABS => self.prefs.abs = !self.prefs.abs,
                 GAUGE => cycle(&mut self.prefs.gauge, GAUGES.len()),
@@ -259,7 +263,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             lights = fixed;
         }
         let car = [showroom(app.look, 0.0, lights)];
-        let scene = Scene { garage: true, night: false, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, cars: &car, sprites: &[] };
+        let scene = Scene { garage: true, night: false, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, cars: &car, sprites: &[], hidden: None, mirror: None };
         app.renderer.draw(&scene);
 
         let (ui, k) = (&app.ui, Ui::scale());
@@ -286,10 +290,12 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
                 l.extend([
                     ("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())),
                     ("Boîte de vitesses".into(), Some(if app.controls.manual { "Manuelle" } else { "Automatique" }.into())),
+                    ("Physique".into(), Some(if app.prefs.realistic { "Réaliste" } else { "Classique" }.into())),
                     ("Antipatinage (TCS)".into(), Some(if app.prefs.tcs { "Activé" } else { "Coupé" }.into())),
                     ("Antiblocage (ABS)".into(), Some(if app.prefs.abs { "Activé" } else { "Coupé" }.into())),
                     ("Compteurs".into(), Some(GAUGES[app.prefs.gauge as usize].into())),
                     ("Vue".into(), Some(VIEWS[app.prefs.view as usize].into())),
+                    ("Rétroviseur".into(), Some(if app.prefs.mirror { "Affiché" } else { "Masqué" }.into())),
                     plain("Touches"),
                     plain("Retour"),
                 ]);

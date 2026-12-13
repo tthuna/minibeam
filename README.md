@@ -16,9 +16,11 @@ Le menu **Options** règle les volumes, le plein écran, les touches et la boît
 
 On y choisit aussi :
 
+- **Physique** : réaliste (pneus progressifs, frein moteur, volant qui contre-braque de lui-même dans une glissade) ou classique, celle des premières versions, qui part vite en dérapage. Chaque joueur a la sienne.
+- **Rétroviseur** : affiché en haut de l'écran, ou masqué.
 - **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar.
 - **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.
-- **Antiblocage (ABS)** : coupé, un frein gardé enfoncé bloque les roues ; il faut freiner par impulsions.
+- **Antiblocage (ABS)** : coupé, un frein gardé enfoncé bloque les roues ; il faut freiner par impulsions. Activé, il laisse tourner pendant le freinage.
 
 ## Nuit et phares
 
