@@ -1,4 +1,5 @@
 launcher 2 4768826 22bb517e32943cf1
+0.5.1c 92822532 2026-12-13 Boîte manuelle complète avec embrayage, vraie boîte de vitesses de chaque voiture (4 à 6 rapports)
 0.5.1b 92809744 2026-12-13 Point mort et marche arrière, passages de rapport plus lents, caméra libre, transfert de masse au freinage, cadrans réduits
 0.5.1 92806075 2026-12-12 Suspensions et différentiels propres à chaque voiture, gommes Hard à Hyper-soft, couple avant variable sur les GT-R, plus de traces de pneus en virage propre
 0.5.0 88622080 2026-12-13 15 voitures de plus, mont Haruna, Spa, Montréal 1988, Nordschleife et Autobahn, nuit, physique réaliste, boîte manuelle, réglages graphiques, menu pause
