@@ -479,15 +479,18 @@ fn refine(v: &mut [Vertex], i: &[u32]) {
     let mut around: std::collections::HashMap<IVec3, Vec<Vec3>> = Default::default();
     for t in i.chunks_exact(3) {
         let [a, b, c] = [t[0], t[1], t[2]].map(|k| v[k as usize].pos);
-        let face = (b - a).cross(c - a); // sa longueur pèse les grandes facettes davantage
-        [a, b, c].into_iter().for_each(|p| around.entry(place(p)).or_default().push(face));
+        let face = (b - a).cross(c - a).normalize_or_zero();
+        // Chaque facette compte selon son angle au sommet : le sens des diagonales ne change rien
+        for (p, q, r) in [(a, b, c), (b, c, a), (c, a, b)] {
+            around.entry(place(p)).or_default().push(face * (q - p).angle_between(r - p));
+        }
     }
     for vertex in v {
         let old = Vec3::from_array([0, 1, 2].map(|k| (vertex.normal[k] as f32 / 257.0 - 128.0) / 127.0)).normalize_or_zero();
         let faces = around.get(&place(vertex.pos)).into_iter().flatten();
         // Le sens de rotation des triangles varie d'une pièce à l'autre
         let near = faces.map(|f| if f.dot(old) < 0.0 { -*f } else { *f }).filter(|f| f.normalize_or_zero().dot(old) > 0.88);
-        let new = near.sum::<Vec3>().normalize_or_zero();
+        let new = near.filter(|f| f.is_finite()).sum::<Vec3>().normalize_or_zero();
         if new.dot(old) > 0.9986 {
             vertex.normal = normal(new);
         }

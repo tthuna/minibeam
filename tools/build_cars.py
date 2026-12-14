@@ -366,7 +366,9 @@ def export(name):
                 c = np.mean(p, 0)
                 hidden = c[1] + RIDE < .16 and fn[1] < -.5
                 well = math.hypot(abs(c[2]) - WHEEL_Z, c[1] + RIDE - WHEEL_R - .015) < .387 and abs(fn[0]) < .5 or abs(c[0]) < .6 and abs(fn[0]) > .9 and c[1] + RIDE < .75 and abs(c[2]) < 1.69
-                if hidden or well:
+                if "patch" in ob:  # couleur unie, prise à un endroit libre du dessin
+                    uv = [(ob["patch"][0], ob["patch"][1])] * 3
+                elif hidden or well:
                     mat, color = PLASTIC, (.03, .03, .033)
                 else:
                     f = body_uv(c, fn)

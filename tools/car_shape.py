@@ -141,6 +141,58 @@ def greenhouse(b, roof, base, wall, crown, rail, bow):
     b.shade(ob, 40)
 
 
+# --- habitacle tendu entre des lignes relevées en trois dimensions
+def along(points, n):
+    """n points régulièrement espacés sur la courbe lisse qui passe par `points`."""
+    p = np.asarray(points, float)
+    t = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+    fine = np.linspace(0, t[-1], 40 * len(p))
+    q = pchip(t, p)(fine)
+    d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
+    at = np.linspace(0, d[-1], n)
+    return np.stack([np.interp(at, d, q[:, k]) for k in range(3)], 1)
+
+
+def coons(start, end, axis, edge):
+    """Surface tendue entre quatre courbes : deux en travers (de l'axe au bord), deux en long."""
+    u, v = np.linspace(0, 1, len(start))[None, :, None], np.linspace(0, 1, len(axis))[:, None, None]
+    flat = (1 - v) * ((1 - u) * start[0] + u * start[-1]) + v * ((1 - u) * end[0] + u * end[-1])
+    return (1 - v) * start[None] + v * end[None] + (1 - u) * axis[:, None] + u * edge[:, None] - flat
+
+
+def band(inner, outer, bulge, n):
+    """Bande bombée entre deux courbes de même taille ; `bulge` : flèche au milieu, une par rang."""
+    along_, across = np.gradient((inner + outer) / 2, axis=0), outer - inner
+    out = np.cross(along_, across)
+    out /= np.linalg.norm(out, axis=1)[:, None]
+    out *= np.sign(out[:, 1] + .3 * out[:, 0])[:, None]  # vers le haut et l'extérieur
+    s = np.linspace(0, 1, n)[None, :, None]
+    return inner[:, None] + across[:, None] * s + out[:, None] * 4 * s * (1 - s) * np.broadcast_to(bulge, len(inner))[:, None, None]
+
+
+def lift(grid, h):
+    """Écarte une grille de `h` mètres, du côté de l'extérieur de la voiture gauche."""
+    n = np.cross(np.gradient(grid, axis=0), np.gradient(grid, axis=1))
+    n /= np.linalg.norm(n, axis=2)[..., None] + 1e-12
+    if (n[..., 1] + .5 * n[..., 0]).mean() < 0:
+        n = -n
+    return grid + n * h
+
+
+def skin(b, name, grids, mat, color=(1, 1, 1), angle=30, both=True):
+    """Objet fait de grilles de points et de leurs symétriques."""
+    verts, faces = [], []
+    for g in grids:
+        for s in (1, -1) if both else (1,):
+            base, (a, c) = len(verts), g.shape[:2]
+            verts += [(s * x, y - b.RIDE, z) for x, y, z in g.reshape(-1, 3)]
+            faces += [(base + i * c + j, base + (i + 1) * c + j, base + (i + 1) * c + j + 1, base + i * c + j + 1) for i in range(a - 1) for j in range(c - 1)]
+    ob = b.to_object(name, verts, faces, mat)
+    ob["color"] = color
+    b.shade(ob, angle)
+    return ob
+
+
 # --- pièces rapportées
 def hollow(b, ob, x, y, w, h, floor):
     """Creuse une ouverture rectangulaire jusqu'à z = floor ; la découpe exacte échoue parfois : on décale à peine."""
@@ -197,6 +249,18 @@ def stick(b, name, p, q, w, h):
     s = s / np.linalg.norm(s) * w / 2
     u = np.array([0, h / 2, 0])
     sweep(b, name, [[tuple(e + s + u), tuple(e - s + u), tuple(e - s - u), tuple(e + s - u)] for e in (p, q)], b.PLASTIC, b.DARK)
+
+
+def rib(b, s, line, profile, rise=.14, fall=.40):
+    """Nervure de capot le long de `line` [(x, z)] ; profile : (écart en x, hauteur) ; elle naît et s'efface en douceur."""
+    line = np.array(line, float)
+    rings = []
+    for t in np.linspace(0, 1, 26):
+        x, z = (np.interp(t, np.linspace(0, 1, len(line)), line[:, k]) for k in (0, 1))
+        tall = float(b.smooth(0, rise, t)) * (1 - float(b.smooth(1 - fall, 1, t)))
+        top = [(s * (x + d), above(b, s * (x + d), z) + (h * tall - .0012 * (1 - tall) if h > 0 else h), z) for d, h in profile]
+        rings.append(top + [(q[0], q[1] - .011, z) for q in (top[-1], top[0])])
+    sweep(b, "nervure", rings, b.PAINT, (1, 1, 1), 40)
 
 
 def rounded(b, name, s, keys, power, mat, color):

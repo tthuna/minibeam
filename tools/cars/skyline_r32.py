@@ -1,16 +1,16 @@
 """Nissan Skyline GT-R (BNR32), 1989-1994 : carrosserie modélisée sur mesure, sans les profils de build_cars."""
 import numpy as np
 
-from car_shape import Shell, above, greenhouse, hollow, inside, lining, pchip, rounded, slat, stick, sweep
+from car_shape import Shell, above, along, band, coons, hollow, inside, lift, lining, pchip, rib, rounded, skin, slat, stick, sweep
 
 # --- formes relevées sur la voiture : (x, y) du bas de caisse à l'axe du toit, par section z
 KEEL = [  # bas, bas saillant, joint de jupe, bas de porte, pli bas, flanc, flanc haut, pli haut, épaule, arête, axe
-    (2.18, [(.70, .175), (.775, .190), (.782, .262), (.782, .285), (.800, .420), (.815, .530), (.812, .600), (.795, .640), (.750, .675), (.655, .700), (0, .724)]),
-    (1.90, [(.76, .180), (.800, .195), (.808, .262), (.808, .285), (.825, .420), (.845, .530), (.845, .610), (.826, .678), (.775, .722), (.660, .748), (0, .800)]),
-    (1.60, [(.80, .190), (.828, .205), (.836, .270), (.842, .300), (.862, .450), (.872, .560), (.867, .645), (.842, .712), (.782, .762), (.665, .788), (0, .850)]),
-    (1.30, [(.79, .215), (.815, .240), (.822, .320), (.832, .345), (.868, .480), (.880, .595), (.873, .690), (.843, .765), (.782, .812), (.670, .834), (0, .897)]),
-    (0.95, [(.79, .228), (.815, .262), (.812, .320), (.800, .336), (.842, .490), (.855, .585), (.849, .700), (.822, .810), (.770, .860), (.676, .878), (0, .942)]),
-    (0.65, [(.775, .242), (.805, .275), (.800, .326), (.770, .336), (.830, .492), (.842, .570), (.832, .700), (.808, .822), (.762, .890), (.690, .906), (0, .950)]),
+    (2.18, [(.70, .175), (.775, .190), (.782, .262), (.782, .285), (.800, .420), (.815, .530), (.812, .600), (.795, .640), (.750, .675), (.655, .697), (0, .722)]),
+    (1.90, [(.76, .180), (.800, .195), (.808, .262), (.808, .285), (.825, .420), (.845, .530), (.845, .610), (.826, .678), (.775, .722), (.676, .752), (0, .787)]),
+    (1.60, [(.80, .190), (.828, .205), (.836, .270), (.842, .300), (.862, .450), (.872, .560), (.867, .645), (.842, .712), (.782, .762), (.688, .796), (0, .838)]),
+    (1.30, [(.79, .215), (.815, .240), (.822, .320), (.832, .345), (.868, .480), (.880, .595), (.873, .690), (.843, .765), (.782, .812), (.696, .838), (0, .882)]),
+    (0.95, [(.79, .228), (.815, .262), (.812, .320), (.800, .336), (.842, .490), (.855, .585), (.849, .700), (.822, .810), (.770, .860), (.698, .880), (0, .918)]),
+    (0.65, [(.775, .242), (.805, .275), (.800, .326), (.770, .336), (.830, .492), (.842, .570), (.832, .700), (.808, .822), (.762, .890), (.716, .903), (0, .870)]),
     (0.00, [(.77, .250), (.800, .282), (.795, .334), (.760, .345), (.822, .494), (.833, .570), (.822, .700), (.800, .824), (.752, .898), (.700, .914), (0, .940)]),
     (-.50, [(.77, .252), (.800, .284), (.795, .336), (.758, .347), (.824, .495), (.836, .570), (.824, .700), (.803, .828), (.748, .905), (.695, .920), (0, .950)]),
     (-.95, [(.775, .255), (.805, .290), (.805, .342), (.795, .360), (.850, .495), (.864, .600), (.852, .720), (.816, .830), (.746, .912), (.688, .930), (0, .960)]),
@@ -25,8 +25,24 @@ NOSE = [(.10, 2.085), (.175, 2.105), (.200, 2.130), (.245, 2.135), (.262, 2.120)
         (.582, 2.200), (.592, 2.172), (.610, 2.160), (.690, 2.142), (.705, 2.135), (.745, 2.105)]
 TAIL = [(.30, -2.150), (.345, -2.175), (.365, -2.205), (.400, -2.218), (.425, -2.204), (.470, -2.226), (.560, -2.247), (.620, -2.244), (.645, -2.228), (.660, -2.196),
         (.700, -2.196), (.840, -2.186), (.890, -2.160), (.925, -2.122), (.945, -2.095)]
-ROOF = [(.96, .905), (.915, .938), (.58, 1.108), (.235, 1.268), (.13, 1.300), (-.02, 1.324), (-.20, 1.340), (-.42, 1.347), (-.65, 1.343), (-.85, 1.330), (-.975, 1.308),
-        (-1.05, 1.280), (-1.32, 1.143), (-1.61, 1.000), (-1.67, .965)]
+
+# --- habitacle : lignes du côté gauche en (x, y, z), triangulées sur huit images, à 3 mm près
+MONTANT = [(.711, .906, .683), (.693, .973, .586), (.670, 1.034, .493), (.643, 1.092, .400), (.611, 1.149, .307), (.575, 1.202, .215), (.528, 1.252, .126)]  # bord du pare-brise
+PORTE_HAUT = [(.748, .886, .632), (.725, .943, .548), (.700, 1.001, .463), (.673, 1.058, .378), (.645, 1.114, .294), (.616, 1.168, .208), (.591, 1.212, .118)]  # joint de porte, montant
+GOUTTIERE = [(.591, 1.212, .118), (.578, 1.241, .030), (.570, 1.260, -.080), (.567, 1.272, -.200), (.566, 1.280, -.320), (.564, 1.2835, -.430), (.558, 1.282, -.540), (.546, 1.277, -.630), (.532, 1.266, -.700)]
+CUSTODE_AR = [(.532, 1.266, -.700), (.541, 1.245, -.737), (.578, 1.179, -.807), (.621, 1.100, -.889), (.664, 1.021, -.970), (.708, .938, -1.056)]
+CEINTURE = [(.748, .886, .632), (.763, .897, .440), (.758, .900, .280), (.749, .904, .112), (.740, .907, -.056), (.731, .909, -.223), (.724, .912, -.391), (.720, .915, -.558), (.716, .919, -.726), (.712, .926, -.894), (.708, .938, -1.056)]
+RAIL = [(.528, 1.252, .126), (.529, 1.281, .000), (.529, 1.298, -.180), (.526, 1.305, -.400), (.516, 1.301, -.620), (.495, 1.287, -.800), (.466, 1.269, -.921)]  # arrondi du toit
+LUNETTE_BORD = [(.466, 1.269, -.921), (.512, 1.232, -.972), (.544, 1.186, -1.040), (.570, 1.145, -1.103), (.593, 1.106, -1.168), (.614, 1.069, -1.234), (.633, 1.031, -1.301), (.645, .992, -1.370), (.643, .966, -1.445)]
+EPAULE = [(.708, .938, -1.056), (.705, .936, -1.200), (.690, .940, -1.350), (.662, .950, -1.480)]  # pied du montant arrière, posé sur l'aile
+PB_BAS = [(0, .933, .873), (.130, .933, .877), (.260, .932, .879), (.387, .929, .873), (.511, .924, .843), (.621, .915, .779), (.711, .906, .683)]
+PB_HAUT = [(0, 1.276, .187), (.090, 1.275, .185), (.180, 1.273, .180), (.266, 1.270, .172), (.353, 1.266, .160), (.440, 1.261, .146), (.528, 1.252, .126)]
+LU_HAUT = [(0, 1.291, -1.010), (.087, 1.291, -1.011), (.171, 1.290, -1.013), (.255, 1.288, -1.011), (.338, 1.284, -.998), (.410, 1.277, -.967), (.466, 1.269, -.921)]
+LU_BAS = [(0, .986, -1.690), (.150, .985, -1.680), (.300, .981, -1.650), (.450, .974, -1.598), (.570, .968, -1.530), (.643, .966, -1.445)]
+AXE_PB = [(0, .933, .873), (0, 1.020, .706), (0, 1.1095, .532), (0, 1.196, .358), (0, 1.276, .187)]
+AXE_TOIT = [(0, 1.276, .187), (0, 1.294, .130), (0, 1.315, -.020), (0, 1.331, -.200), (0, 1.338, -.420), (0, 1.334, -.650), (0, 1.317, -.850), (0, 1.291, -1.010)]
+AXE_LU = [(0, 1.291, -1.010), (0, 1.232, -1.170), (0, 1.160, -1.325), (0, 1.070, -1.520), (0, .986, -1.690)]
+PIED = ((-.428, 1.283), (-.539, .912)), ((-.494, 1.283), (-.612, .912))  # montant central noir : bord avant et arrière, (z, y) en haut et en bas
 
 
 def plan(x, w, front):
@@ -41,11 +57,88 @@ front_z, rear_z = SHELL.front_z, SHELL.rear_z
 
 
 def cabin(b):
-    def wall(y, z):
-        tuck = .050 * float(b.smooth(-.75, -1.45, z)) + .012 * float(b.smooth(.45, .95, z))
-        return .722 - .470 * (y - .905) - .10 * max(y - 1.20, 0) + .016 * np.sin(np.pi * np.clip((y - .905) / .40, 0, 1)) - tuck
-    greenhouse(b, ROOF, .885, wall, .040, .060,
-               lambda z, w: z - .195 * w * float(b.smooth(.02, .62, z)) + .165 * w * float(b.smooth(-.85, -1.50, z)))
+    """Habitacle tendu entre les lignes relevées : montants, toit et vitrages se touchent exactement."""
+    M, A, T, L, K = 25, 27, 31, 27, 9  # points en travers, et en long : pare-brise, toit, lunette ; bandes
+    wind = coons(along(PB_BAS, M), along(PB_HAUT, M), along(AXE_PB, A), along(MONTANT, A))
+    roof = coons(along(PB_HAUT, M), along(LU_HAUT, M), along(AXE_TOIT, T), along(RAIL, T))
+    v = np.linspace(0, 1, T)[:, None]
+    back = coons(along(LU_HAUT, M), along(LU_BAS, M), along(AXE_LU, L), along(LUNETTE_BORD, L))
+    # Montants : avant, au ras du toit, puis arrière jusqu'à l'aile
+    front = band(along(MONTANT, A), along(PORTE_HAUT, A), .007, K)
+    rail = band(along(RAIL, T), along(GOUTTIERE, T), .007 * (1 - v[:, 0] ** 3), K)
+    edge = along(LUNETTE_BORD, L)
+    foot = np.r_[along(CUSTODE_AR, L * 3 // 5), along(EPAULE, L - L * 3 // 5 + 1)[1:]]
+    rear = band(edge, foot, .020 * np.sin(np.pi * np.linspace(0, 1, L) ** .8) ** .8, K + 4)
+    # Vitres latérales : de la ligne du toit à la ceinture, à peine galbées
+    top = np.r_[along(PORTE_HAUT, A), along(GOUTTIERE, T)[1:], along(CUSTODE_AR, 24)[1:]]
+    belt = np.array(CEINTURE)[::-1]
+    low = np.stack([np.interp(top[:, 2], belt[:, 2], belt[:, k]) for k in (0, 1)] + [top[:, 2]], 1)
+    side = window(top, low, np.linspace(0, 1, 13))
+
+    sunk = lambda g, row, d: np.stack([g[row] + d, g[row]])  # bord prolongé sous la tôle
+    ob = skin(b, "habitacle", [wind, roof, back, front, rail, rear, side, sunk(wind, 0, [0, -.05, .02]), sunk(back, -1, [0, -.05, -.02]),
+                               sunk(np.swapaxes(side, 0, 1), -1, [0, -.05, 0]), sunk(np.swapaxes(rear, 0, 1), -1, [-.01, -.05, 0])], b.BODY)
+    ob["tex"] = b.CARTEX
+
+    # Vitrages rapportés : fond noir, puis verre en retrait du bord
+    black = dict(mat=b.PLASTIC, color=(.012, .012, .014), angle=50)
+    skin(b, "vitres_fond", [lift(g, .0012) for g in (wind, back)] + [lift(side, .0012)], **black)
+    panes = [lift(inset(wind, .030, .075, .032), .0026), lift(inset(back, .034, .030, .050), .0026)]
+    for z0, z1 in ((None, PIED[0]), (PIED[1], None)):
+        panes.append(lift(pane(top, belt, z0, z1), .0030))
+    glass = skin(b, "vitres", panes, b.BODY, angle=50)
+    glass["tex"], glass["patch"] = b.CARTEX, VERRE
+
+
+def window(top, low, v):
+    """Vitre latérale : colonnes de la ligne haute `top` à la ceinture `low`, avec un léger galbe vers l'extérieur."""
+    v = np.asarray(v)[None, :, None]
+    g = top[:, None] * (1 - v) + low[:, None] * v
+    tall = (top[:, 1] - low[:, 1])[:, None]
+    g[..., 0] += .012 * (tall / .37) ** 2 * (4 * v * (1 - v))[..., 0]
+    return g
+
+
+def inset(grid, start, end, side):
+    """Partie d'une vitre en retrait de ses bords, en mètres : en bas, en haut et sur le côté ; l'axe reste ouvert."""
+    a, c = grid.shape[:2]
+    long = np.linalg.norm(np.diff(grid, axis=0), axis=2).sum(0).mean()
+    wide = np.linalg.norm(np.diff(grid, axis=1), axis=2).sum(1)
+    i = np.linspace(start / long, 1 - end / long, a) * (a - 1)
+    out = np.empty_like(grid)
+    for r, at in enumerate(i):
+        k = min(int(at), a - 2)
+        row = grid[k] * (1 - at + k) + grid[k + 1] * (at - k)
+        j = np.linspace(0, 1 - side / np.interp(at, np.arange(a), wide), c) * (c - 1)
+        out[r] = np.stack([np.interp(j, np.arange(c), row[:, q]) for q in range(3)], 1)
+    return out
+
+
+def pane(top, belt, z0, z1, gap=.020, sill=.016):
+    """Verre d'une porte ou d'une custode, rang par rang ; z0, z1 : bords inclinés, ou la ligne du toit."""
+    order = np.argsort(top[:, 2])
+    roof_y = lambda z: np.interp(z, top[order, 2], top[order, 1])
+    belt_y = lambda z: np.interp(z, belt[:, 2], belt[:, 1])
+    zs = np.linspace(-1.05, .63, 1200)
+    slope = np.gradient(roof_y(zs), zs)
+    line = roof_y(zs) - gap * np.sqrt(1 + slope ** 2)  # ligne du toit, en retrait
+    peak = zs[line.argmax()]
+    lean = lambda e, y: np.interp(y, [e[1][1], e[0][1]], [e[1][0], e[0][0]])
+    front = (lambda y: np.interp(y, line[zs >= peak][::-1], zs[zs >= peak][::-1])) if z0 is None else lambda y: lean(z0, y)
+    rear = (lambda y: np.interp(y, line[zs <= peak], zs[zs <= peak])) if z1 is None else lambda y: lean(z1, y)
+    edge = z1 or z0
+    high = min(line.max(), np.interp(lean(edge, 1.26), zs, line)) - .0005
+    rows = []
+    for t in np.linspace(0, 1, 34):
+        y = .905 + (high - .905) * (1 - (1 - t) ** 1.5)
+        zf, zr = front(y), rear(y)
+        z = np.linspace(zf, zr, 30)
+        yy = np.maximum(y, belt_y(z) + sill) if t < .12 else np.full(30, y)
+        tz, bz = roof_y(z), belt_y(z)
+        v = (tz - yy) / np.maximum(tz - bz, 1e-6)
+        xt, xb = np.interp(z, top[order, 2], top[order, 0]), np.interp(z, belt[:, 2], belt[:, 0])
+        rows.append(np.stack([xt * (1 - v) + xb * v + .012 * ((tz - bz) / .37) ** 2 * 4 * v * (1 - v), yy, z], 1))
+    return np.array(rows)
 
 
 # --- dessin : contours relevés, côté gauche, en (x, y, z)
@@ -54,18 +147,14 @@ PHARE = [(.329, .684, 2.108), (.389, .691, 2.091), (.506, .699, 2.052), (.623, .
          (.784, .597, 1.886), (.760, .597, 1.923), (.731, .594, 1.956), (.693, .595, 1.989), (.650, .594, 2.017), (.530, .591, 2.080), (.408, .590, 2.122),
          (.309, .589, 2.149), (.311, .634, 2.121)]
 AMBRE = PHARE[4:19] + [(.652, .617, 2.003), (.658, .641, 1.994), (.668, .667, 1.983)]
-VITRAGE = [(.64, .894), (.612, .908), (.480, 1.002), (.311, 1.124), (.137, 1.227), (.068, 1.252), (-.074, 1.268), (-.288, 1.279), (-.501, 1.280), (-.677, 1.274),
-           (-.716, 1.265), (-.749, 1.239), (-.899, 1.090), (-1.053, .936), (-1.032, .925), (-.809, .922), (-.544, .920), (.243, .901)]
-VITRE = [(.562, .905), (.405, 1.008), (.268, 1.103), (.132, 1.187), (.063, 1.212), (-.078, 1.234), (-.291, 1.249), (-.433, 1.252), (-.539, .936), (.249, .914)]
-CUSTODE = [(-.490, 1.250), (-.693, 1.244), (-.731, 1.216), (-.975, .964), (-.607, .942), (-.585, .974)]
-PARE_BRISE = [(.965, 0), (.955, .20), (.879, .398), (.716, .706), (.403, .647), (.222, .594), (.113, .562), (.117, .525), (.200, .268), (.225, 0)]
-LUNETTE = [(-1.690, 0), (-1.680, .143), (-1.594, .459), (-1.495, .618), (-1.425, .652), (-1.267, .603), (-1.030, .528), (-.969, .497), (-.963, .461), (-1.006, .268), (-1.028, 0)]
+VERRE = (.935, .925)  # coin libre du dessin, peint couleur vitre
 PORTE = [(.651, .887), (.673, .825), (.706, .773), (.707, .668), (.702, .493), (.690, .405), (.664, .329), (.605, .327), (.053, .335), (-.491, .340), (-.531, .389),
          (-.579, .472), (-.583, .650), (-.577, .818), (-.558, .896), (-.544, .920)]
-CAPOT = [(1.960, .663), (1.825, .651), (1.687, .645), (1.394, .630), (1.101, .632), (.919, .653), (.740, .691)]
+CAPOT = [(1.960, .662), (1.845, .671), (1.732, .679), (1.615, .685), (1.492, .691), (1.366, .695), (1.237, .697), (1.109, .698), (.983, .698), (.862, .697), (.742, .694)]
 PANNEAU = [(.764, .661), (.764, .695), (.761, .725), (.751, .760), (.738, .797), (.726, .815), (.713, .834), (.665, .839), (.615, .841), (.540, .842), (.460, .841), (.421, .837),
            (.385, .832), (.360, .815), (.338, .797), (.328, .773), (.319, .750), (.325, .728), (.331, .707), (.351, .692), (.372, .677), (.432, .669), (.500, .666), (.602, .664)]
 FEUX = [(.636, .753), (.417, .757)]
+CALANDRE = (0, .6470, .304, .0485)
 BOUCHE = (0, .363, .345, .0745)  # milieu x, milieu y, demi-largeur, demi-hauteur
 FENTES = [(.575, .390, .098, .019), (.582, .337, .088, .019), (.510, .230, .112, .017)]
 SILVER, RED, WHITE = (190, 193, 198), (205, 54, 50), (208, 210, 214)
@@ -73,12 +162,31 @@ SILVER, RED, WHITE = (190, 193, 198), (205, 54, 50), (208, 210, 214)
 
 def mirror(b, s):
     """Rétroviseur arrondi et son pied, qui prolongent la ligne de la porte."""
-    rounded(b, "retro", s, [(.923, .984, .306, .022, .020), (.919, .983, .309, .036, .034), (.908, .982, .315, .046, .046), (.880, .981, .328, .051, .053), (.840, .980, .348, .053, .056),
-                   (.800, .978, .368, .051, .054), (.778, .975, .380, .045, .047), (.766, .972, .387, .034, .035), (.761, .971, .390, .018, .018)], .62, b.PAINT, (1, 1, 1))
-    rounded(b, "retro_pied", s, [(.812, .944, .378, .020, .030), (.790, .938, .400, .021, .042), (.760, .927, .440, .022, .058), (.700, .910, .490, .026, .080)], .7, b.PAINT, (1, 1, 1))
+    rounded(b, "retro", s, [(.925, .981, .300, .030, .024), (.920, .981, .304, .044, .036), (.908, .980, .311, .050, .046), (.880, .979, .326, .053, .054), (.845, .977, .345, .054, .058),
+                   (.812, .974, .363, .052, .058), (.790, .970, .376, .046, .050), (.780, .967, .382, .034, .038), (.775, .965, .385, .016, .018)], .45, b.PAINT, (1, 1, 1))
+    # Bras en coin, du bas du boîtier jusqu'au pied du montant
+    rounded(b, "retro_pied", s, [(.846, .938, .372, .016, .034), (.815, .934, .392, .022, .050), (.790, .926, .425, .025, .070), (.768, .914, .475, .020, .076), (.754, .901, .530, .010, .060),
+                   (.746, .892, .570, .004, .030)], .55, b.PAINT, (1, 1, 1))
     glass = [[(s * x, .980 - h, z + .003), (s * x, .980 + h, z + .003), (s * x, .980 + h, z - .004), (s * x, .980 - h, z - .004)]
              for x, h, z in ((.790, .032, .3185), (.798, .039, .3145), (.895, .037, .2685), (.903, .030, .2645))]
     sweep(b, "retro_glace", glass, b.CHROME, (.70, .75, .80))
+
+
+def grip(b, s):
+    """Poignée encastrée : palette bombée au-dessus d'une fente, dans un creux aux coins arrondis."""
+    rings = []
+    for z in np.linspace(-.333, -.505, 23):
+        t = abs(z + .419) / .086
+        tall = .021 * (1 - .55 * max(t - .72, 0) / .28)  # bouts arrondis
+        x = flank(.824, z)
+        rings.append([(s * (x + o), .824 + tall * k, z) for k, o in ((-1, -.006), (-1, .004), (-.6, .0075), (.2, .0070), (.8, .0045), (1, .0005), (1, -.006))])
+    sweep(b, "poignee", rings, b.PAINT, (1, 1, 1), 40)
+
+
+def flank(y, z):
+    """Demi-largeur de la caisse à cette hauteur, au-dessus du pli bas."""
+    p = SHELL.net(-z)
+    return float(np.interp(y, p[4:9, 1], p[4:9, 0]))
 
 
 def wing(b):
@@ -121,24 +229,27 @@ def details(b, c):
     skin = b.bpy.data.objects["caisse"]
 
     hollow(b, skin, *BOUCHE, 2.085)
-    hollow(b, skin, 0, .6525, .300, .0455, 2.085)  # calandre
+    hollow(b, skin, *CALANDRE, 2.085)  # calandre
     for x, y, w, h in FENTES:
         for s in (1, -1):
             hollow(b, skin, s * x, y, w, h, 1.955)
     b.shade(skin, 24)
     lining(b, front_z, *BOUCHE, .050)
-    lining(b, front_z, 0, .6525, .300, .0455, .026)
+    lining(b, front_z, *CALANDRE, .026)
     for x, y, w, h in FENTES:
         for s in (1, -1):
             lining(b, front_z, s * x, y, w, h, .022)
-    slat(b, front_z, .671, .691, .302, b.PAINT, (1, 1, 1))
-    slat(b, front_z, .637, .659, .302, b.PAINT, (1, 1, 1))
+    # Lames à fleur de tôle, plus larges que l'ouverture : elles rejoignent les optiques
+    flush = lambda x, y: front_z(x, y) + .0025
+    slat(b, flush, .659, .688, .318, b.PAINT, (1, 1, 1))
+    slat(b, flush, .623, .651, .312, b.PAINT, (1, 1, 1))
     plate = b.rbox("plaque", (0, .412, 2.226), (.52, .110, .010), b.BODY, (1, 1, 1), .002)
     plate["tex"] = b.CARTEX
 
     for s in (1, -1):
         mirror(b, s)
-        b.rbox("poignee", (s * .8055, .812, -.414), (.014, .046, .150), b.PAINT, (1, 1, 1), .006)
+        grip(b, s)
+        rib(b, s, [(.260, 1.045), (.255, 1.250), (.256, 1.400), (.262, 1.600)], [(-.040, -.0012), (-.024, .0012), (-.008, .0038), (.002, .0042), (.010, .0030), (.020, .0008), (.030, -.0012)])
         b.rbox("gicleur", (s * .255, above(b, s * .255, 1.06) + .003, 1.06), (.022, .008, .014), b.PLASTIC, b.DARK, .002)
         b.rbox("crochet", (s * .485, .440, rear_z(.485, .44) - .012), (.012, .052, .044), b.PLASTIC, b.DARK, .004)
         for x, y in FEUX:
@@ -168,19 +279,9 @@ def paint(t, v, c):
     def block(x, y, w, h, grow=.004):
         f.poly([(x - w - grow, y - h - grow), (x + w + grow, y - h - grow), (x + w + grow, y + h + grow), (x - w - grow, y + h + grow)], t.BLACK, t.MATTE)
 
-    # Vitres
-    for half in (PARE_BRISE, LUNETTE):
-        q = whole(half)
-        top.poly(q, t.BLACK, t.MATTE)
-        mid = np.mean([z for z, _ in half])
-        top.poly([(mid + (z - mid) * .90, x * .945) for z, x in q], (22, 28, 32), t.GLASS)
-    for k in np.linspace(.15, .85, 9):  # dégivrage
-        z = -1.655 + .60 * k
-        top.line([(z + .10 * (x / .6) ** 2, x * (.60 - .13 * k) / .6) for x in np.linspace(-.6, .6, 9)], .002, (60, 45, 35), t.GLASS)
+    # Couleur des vitres, hors de toute projection
+    r.poly([(-1.16, -.2), (-1.46, -.2), (-1.46, .6), (-1.16, .6)], (22, 28, 32), t.GLASS)
     for s in sides:
-        s.poly(VITRAGE, t.BLACK, t.MATTE)
-        s.poly(VITRE, (22, 28, 32), t.GLASS)
-        s.poly(CUSTODE, (22, 28, 32), t.GLASS)
         # Joints de tôle
         seam(s, PORTE)
         seam(s, [(1.86, .606), (1.64, .606), (1.50, .606)])
@@ -188,7 +289,9 @@ def paint(t, v, c):
         seam(s, [(.95, .285), (.661, .322), (.053, .330), (-.511, .334), (-.95, .342)], .003)
         seam(s, [(-2.085, .669), (-2.060, .667), (-2.032, .559), (-2.012, .417), (-1.997, .335)])
         seam(s, [(2.10, .262), (1.95, .264), (1.64, .262)], .003)
-        s.poly([(-.335, .785), (-.335, .838), (-.493, .838), (-.493, .785)], (120, 120, 126), t.PAINT)  # creux de la poignée
+        # Creux de la poignée : contour arrondi et fente sombre
+        s.line([(-.345, .776), (-.490, .776), (-.506, .788), (-.508, .812), (-.498, .838), (-.478, .849), (-.350, .849), (-.332, .836), (-.330, .790)], .003, (60, 60, 64), close=True)
+        s.poly([(-.352, .787), (-.484, .787), (-.490, .802), (-.346, .802)], t.BLACK, t.MATTE)
         s.poly([(.838, .548), (.872, .548), (.874, .586), (.836, .586)], SILVER, t.LAMP)  # écusson GT-R
         s.poly([(.842, .553), (.868, .553), (.869, .568), (.841, .568)], RED, t.LAMP)
     seam(v["right"], [(-1.600, .650), (-1.597, .773), (-1.764, .773), (-1.768, .650)], .003, close=True)
@@ -228,7 +331,7 @@ def paint(t, v, c):
         f.line([(sg * .650, .594), (sg * .658, .641), (sg * .677, .693)], .005, t.BLACK, t.MATTE)
 
     # Calandre, prises d'air et plaque avant
-    block(0, .6525, .300, .0455)
+    block(*CALANDRE)
     block(*BOUCHE)
     for x, y, w, h in FENTES:
         block(x, y, w, h)
@@ -237,8 +340,8 @@ def paint(t, v, c):
         f.line([(-.33, y), (.33, y)], .0025, (40, 41, 45), t.MATTE)
     f.line([(-.80, .262), (.80, .262)], .004, JOINT)
     t.plate(f, 0, .412)
-    f.disc(0, .722, .013, SILVER, t.LAMP)
-    top.disc(2.095, 0, .013, SILVER, t.LAMP)
+    top.disc(2.050, 0, .012, SILVER, t.LAMP)
+    top.disc(2.050, 0, .007, (90, 92, 96), t.LAMP)
 
     # Face arrière
     for q in both(PANNEAU):
