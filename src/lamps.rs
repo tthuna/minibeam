@@ -29,7 +29,7 @@ const LAMPS: [Lamps; SPECS.len()] = [
     Fixed { x: 0.58, height: 0.65 },                          // Impreza
     Fixed { x: 0.58, height: 0.65 },                          // Impreza Rallye
     Fixed { x: 0.66, height: 0.62 },                          // BRZ
-    Fixed { x: 0.55, height: 0.66 },                          // R32
+    Fixed { x: 0.52, height: 0.65 },                          // R32
     Fixed { x: 0.60, height: 0.65 },                          // R34
     Popup { z: (1.685, 1.965), x: (0.335, 0.665), round: 0 }, // AE86
     Fixed { x: 0.58, height: 0.65 },                          // Impreza coupé

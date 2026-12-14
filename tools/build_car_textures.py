@@ -80,13 +80,8 @@ def plate(v, u, y):
     v.text(u, y, "MB-058-FR", 0.085, (15, 15, 15), LAMP, "arialbd.ttf")
 
 
-def draw(name, c):
-    im = Image.new("RGBA", (W, H), (255, 255, 255, PAINT))
-    d = ImageDraw.Draw(im)
-    v = {k: View(d, k) for k in ("left", "right", "top", "front", "rear")}
-    if "under" in c:
-        c["under"](sys.modules[__name__], v, c)
-
+def common(im, v, c):
+    """Livrée, vitres et joints tirés des profils de la voiture."""
     if c["rally"]:  # livrée : flancs jaunes, étoiles, numéro 58
         Y = (255, 205, 20)
         for k in ("left", "right"):
@@ -157,6 +152,16 @@ def draw(name, c):
         (za, wa), (zb, wb) = c["windshield"][1], c["rear_glass"][1]
         t.line([(za, a * (wa + .03)), (zb, a * (wb + .04))], .008, (60, 60, 64))
 
+
+def draw(name, c):
+    im = Image.new("RGBA", (W, H), (255, 255, 255, PAINT))
+    d = ImageDraw.Draw(im)
+    v = {k: View(d, k) for k in ("left", "right", "top", "front", "rear")}
+    if "under" in c:
+        c["under"](sys.modules[__name__], v, c)
+
+    if "shape" not in c:
+        common(im, v, c)
     c.get("paint", subaru_ends)(sys.modules[__name__], v, c)
 
     a = np.array(im.resize((W // 2, H // 2), Image.LANCZOS)).astype(float)

@@ -31,7 +31,7 @@ pub const PAINTS: [(&str, [f32; 3]); 8] = [
     ("Vert anglais", [0.008, 0.075, 0.030]),
     ("Orange", [0.75, 0.14, 0.008]),
 ];
-pub const WHEELS: [&str; 3] = ["5 branches or", "10 branches argent", "7 branches blanches"];
+pub const WHEELS: [&str; 4] = ["5 branches or", "10 branches argent", "7 branches blanches", "5 branches GT-R"];
 
 /// Réglages graphiques : nom et valeurs possibles, de la plus légère à la plus belle.
 pub const GRAPHICS: [(&str, &[&str]); 6] = [
@@ -101,8 +101,12 @@ const CARS: [(&[u8], &[u8]); SPECS.len()] = [
     (asset!("models/ferrari_f40.mesh"), asset!("models/ferrari_f40.png")),
     (asset!("models/ferrari_250_gto.mesh"), asset!("models/ferrari_250_gto.png")),
 ];
-const RIMS: [&[u8]; 3] =
-    [asset!("models/jante_or.mesh"), asset!("models/jante_argent.mesh"), asset!("models/jante_blanc.mesh")];
+const RIMS: [&[u8]; WHEELS.len()] = [
+    asset!("models/jante_or.mesh"),
+    asset!("models/jante_argent.mesh"),
+    asset!("models/jante_blanc.mesh"),
+    asset!("models/jante_gtr.mesh"),
+];
 /// Groupe de texture réservé à la carrosserie (CARTEX dans build_cars.py).
 pub const CAR_TEXTURE: u32 = 100;
 
