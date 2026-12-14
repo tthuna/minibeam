@@ -48,9 +48,9 @@ class View:
         x, y = self.p(u, v)
         self.d.ellipse((x - r * S, y - r * S, x + r * S, y + r * S), fill=(*rgb, mat))
 
-    def text(self, u, v, s, size, rgb, mat=LAMP, name="ariblk.ttf"):
+    def text(self, u, v, s, size, rgb, mat=LAMP, name="ariblk.ttf", bold=0):
         f = ImageFont.truetype("C:/Windows/Fonts/" + name, int(size * S))
-        self.d.text(self.p(u, v), s, font=f, fill=(*rgb, mat), anchor="mm")
+        self.d.text(self.p(u, v), s, font=f, fill=(*rgb, mat), anchor="mm", stroke_width=round(bold * S))
 
 
 def mirror(pts):

@@ -5,7 +5,7 @@
 use crate::physics::Obb;
 use crate::touge::{barrier, nearest, roadside, smoothstep, Decor, CONCRETE, PLAIN, SEATS, SIGNS};
 use crate::track::{Tiles, Track, BLOCK, COLUMNS, TILE};
-use macroquad::math::{vec2, vec3, Mat3, Vec2, Vec3};
+use glam::{vec2, vec3, Mat3, Vec2, Vec3};
 use std::f32::consts::PI;
 
 /// Maille du relief en jeu et portée des calculs autour de la piste.
@@ -675,7 +675,7 @@ fn build(data: &[u8], site: &Site) -> Track {
 #[cfg(test)]
 mod tests {
     use crate::track::{get, Surface, MAPS};
-    use macroquad::math::vec2;
+    use glam::vec2;
 
     #[test]
     fn circuits_have_their_real_length_and_a_free_smooth_road() {

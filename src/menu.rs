@@ -1,6 +1,7 @@
 //! Menu principal et garage, dessinés par-dessus la voiture exposée en 3D.
 
 use crate::audio::{Audio, Sound, VOLUMES};
+use crate::engine::*;
 use crate::controls::{Controls, ACTIONS, GEARBOXES};
 use crate::hud::{Prefs, COMPOUNDS, GAUGES, VIEWS};
 use crate::lamps;
@@ -9,7 +10,7 @@ use crate::physics::{rest_nodes, Look, NODES, POINTS, SPECS};
 use crate::render::{CarView, Graphics, Renderer, Scene, GRAPHICS, PAINTS, PRESETS, WHEELS};
 use crate::track::MAPS;
 use crate::ui::{Ui, DIM, YELLOW};
-use macroquad::prelude::*;
+use glam::{vec2, vec3, Quat, Vec2, Vec3};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -177,11 +178,6 @@ impl App {
         } else {
             self.fullscreen = !self.fullscreen;
             set_fullscreen(self.fullscreen);
-            if !self.fullscreen {
-                // Sans cela, la fenêtre garde la taille de l'écran et déborde.
-                request_new_screen_size(1280.0, 720.0);
-                miniquad::window::set_window_position(80, 60);
-            }
         }
         self.save_settings();
     }
@@ -566,7 +562,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             lights = fixed;
         }
         let car = [showroom(app.look, 0.0, lights)];
-        let scene = Scene { garage: true, night: false, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, cars: &car, sprites: &[], hidden: None, mirror: None };
+        let scene = Scene { garage: true, night: false, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, cars: &car, props: &[], sprites: &[], hidden: None, mirror: None };
         app.renderer.draw(&scene, get_frame_time());
 
         let (ui, k) = (&app.ui, Ui::scale());
@@ -696,7 +692,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             ip.pop();
         }
         if is_key_down(KeyCode::LeftControl) && is_key_pressed(KeyCode::V) {
-            ip = miniquad::window::clipboard_get().unwrap_or_default().trim().chars().take(21).collect();
+            ip = clipboard().unwrap_or_default().trim().chars().take(21).collect();
         }
         if is_key_pressed(KeyCode::Escape) {
             if page == Page::Main {

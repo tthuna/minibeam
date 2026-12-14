@@ -1,6 +1,7 @@
 //! Polices, couleurs et texte, communs au jeu et au lanceur.
 
-use macroquad::prelude::*;
+// Le jeu dessine avec engine, le lanceur avec macroquad : chacun fournit les mêmes noms.
+use super::*;
 
 pub const YELLOW: Color = Color::new(1.0, 0.78, 0.12, 1.0);
 pub const DIM: Color = Color::new(0.72, 0.77, 0.85, 1.0);

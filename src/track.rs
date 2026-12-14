@@ -1,19 +1,20 @@
 //! Circuits : relief, nature du sol et obstacles.
 //! Les fichiers de Magny-Cours viennent de tools/build_track.py (OpenStreetMap et IGN).
 
+use crate::engine::Image;
 use crate::physics::Obb;
-use macroquad::math::{ivec2, vec3, IVec2, Mat3, Vec3};
-use macroquad::texture::Image;
+use crate::props::{furnish, Spot};
+use glam::{ivec2, vec3, IVec2, Mat3, Vec3};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
-pub static TRACK: LazyLock<Track> = LazyLock::new(Track::load);
-pub static TOUGE: LazyLock<Track> = LazyLock::new(crate::touge::build);
-pub static SPA: LazyLock<Track> = LazyLock::new(crate::circuit::spa);
-pub static MONTREAL: LazyLock<Track> = LazyLock::new(crate::circuit::montreal);
-pub static NORDSCHLEIFE: LazyLock<Track> = LazyLock::new(crate::circuit::nordschleife);
-pub static AUTOBAHN: LazyLock<Track> = LazyLock::new(crate::circuit::autobahn);
+pub static TRACK: LazyLock<Track> = LazyLock::new(|| furnish(Track::load()));
+pub static TOUGE: LazyLock<Track> = LazyLock::new(|| furnish(crate::touge::build()));
+pub static SPA: LazyLock<Track> = LazyLock::new(|| furnish(crate::circuit::spa()));
+pub static MONTREAL: LazyLock<Track> = LazyLock::new(|| furnish(crate::circuit::montreal()));
+pub static NORDSCHLEIFE: LazyLock<Track> = LazyLock::new(|| furnish(crate::circuit::nordschleife()));
+pub static AUTOBAHN: LazyLock<Track> = LazyLock::new(|| furnish(crate::circuit::autobahn()));
 
 /// Nom et description de chaque circuit ; l'indice circule sur le réseau.
 pub const MAPS: [(&str, &str); 6] = [
@@ -124,6 +125,8 @@ pub struct Track {
     /// Écart des places de la grille à l'axe de la piste.
     pub lane: f32,
     pub decor: Option<crate::touge::Decor>,
+    /// Objets à renverser, à leur place d'origine.
+    pub props: Vec<Spot>,
 }
 
 impl Track {
@@ -142,7 +145,7 @@ impl Track {
             .collect();
         let grid = take(8 * 4).chunks_exact(4).map(|g| (vec3(g[0], g[1], g[2]), g[3])).collect();
         let start = take(1)[0];
-        let image = |png: &[u8]| Image::from_file_with_format(png, None).expect("carte de surface").bytes;
+        let image = |png: &[u8]| Image::decode(png).bytes;
         let mut track = Track {
             size: (size[0], size[1]),
             cell,
@@ -179,12 +182,18 @@ impl Track {
 
     /// Obstacles qui peuvent toucher une voiture centrée en `at`.
     pub fn near(&self, at: Vec3) -> Vec<Obb> {
-        let close = |b: &&Obb| (b.center - at).length() < b.half[0].max(b.half[1]).max(b.half[2]) + 8.0;
-        if self.bins.is_empty() {
-            return self.boxes.iter().filter(close).copied().collect();
-        }
+        self.near_indices(at).map(|k| self.boxes[k as usize]).collect()
+    }
+
+    /// Rangs de ces obstacles dans `boxes`.
+    pub fn near_indices(&self, at: Vec3) -> impl Iterator<Item = u32> + '_ {
         let cell = ivec2((at.x / BIN).floor() as i32, (at.z / BIN).floor() as i32);
-        self.bins.get(&cell).into_iter().flatten().map(|k| &self.boxes[*k as usize]).filter(close).copied().collect()
+        let all = if self.bins.is_empty() { self.boxes.len() as u32 } else { 0 };
+        let close = move |k: &u32| {
+            let b = &self.boxes[*k as usize];
+            (b.center - at).length() < b.half[0].max(b.half[1]).max(b.half[2]) + 8.0
+        };
+        self.bins.get(&cell).into_iter().flatten().copied().chain(0..all).filter(close)
     }
 
     /// Au col et sur les circuits calculés, une voiture sortie de la route ne peut pas toujours remonter : où la reposer, et dans quel sens.

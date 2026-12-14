@@ -3,7 +3,7 @@
 use crate::physics::WHEEL_RADIUS;
 use crate::render::{Vertex, MAX_SPRITES};
 use crate::track::{self, Surface};
-use macroquad::prelude::*;
+use glam::{vec2, vec3, Vec3};
 use std::collections::VecDeque;
 
 const MAX_PUFFS: usize = 700;
@@ -82,7 +82,7 @@ impl Effects {
                 Surface::Grass => [45, 36, 22, 90],
                 _ => [8, 8, 9, (amount.min(1.0) * 150.0) as u8],
             };
-            let v = |pos, x, y| Vertex { pos, uv: vec2(x, y), normal: [1, 0, 0, 0], color };
+            let v = |pos, x, y| Vertex { pos, uv: vec2(x, y), normal: [257, 0, 0, 0], color };
             self.marks.push_back([v(last.0, 0.0, 0.0), v(last.1, 1.0, 0.0), v(edge.1, 1.0, 1.0), v(edge.0, 0.0, 1.0)]);
             if self.marks.len() > MAX_MARKS {
                 self.marks.pop_front();
@@ -114,6 +114,11 @@ impl Effects {
     }
 }
 
+/// Nombre au hasard entre a et b, pour varier les bouffées.
 fn gen_range(a: f32, b: f32) -> f32 {
-    macroquad::rand::gen_range(a, b)
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEED: AtomicU32 = AtomicU32::new(2_463_534_242);
+    let next = SEED.load(Ordering::Relaxed).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    SEED.store(next, Ordering::Relaxed);
+    a + (b - a) * (next >> 8) as f32 / (1 << 24) as f32
 }

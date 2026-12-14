@@ -1,14 +1,19 @@
 [package]
 name = "minibeam"
-version = "0.5.1-e"
+version = "0.5.2"
 edition = "2021"
 default-run = "minibeam"
 
 [dependencies]
+# Pour le lanceur seulement ; le jeu a son propre moteur, dans src/engine.
 macroquad = { version = "0.4", default-features = false }
 kira = { version = "0.12", default-features = false, features = ["cpal", "ogg", "vorbis"] }
-# Active le décodage JPEG dans Image::from_file_with_format de macroquad.
-image = { version = "0.24", default-features = false, features = ["jpeg"] }
+image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
+wgpu = "31"
+rapier3d = "0.36"
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+fontdue = "0.9"
+glam = "0.27"
 
 # La physique tourne à 2000 Hz : inutilisable sans optimisation.
 [profile.dev]

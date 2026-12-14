@@ -1,6 +1,8 @@
 """Nissan Skyline GT-R (BNR32), 1989-1994 : carrosserie modélisée sur mesure, sans les profils de build_cars."""
 import numpy as np
 
+from car_shape import Shell, above, greenhouse, hollow, inside, lining, pchip, rounded, slat, stick, sweep
+
 # --- formes relevées sur la voiture : (x, y) du bas de caisse à l'axe du toit, par section z
 KEEL = [  # bas, bas saillant, joint de jupe, bas de porte, pli bas, flanc, flanc haut, pli haut, épaule, arête, axe
     (2.18, [(.70, .175), (.775, .190), (.782, .262), (.782, .285), (.800, .420), (.815, .530), (.812, .600), (.795, .640), (.750, .675), (.655, .700), (0, .724)]),
@@ -33,128 +35,17 @@ def plan(x, w, front):
     return (.33 * x * x + .165 * (1 - (1 - q) ** .5)) if front else (.10 * x * x + .20 * (1 - (1 - q) ** .5))
 
 
-def pchip(t, v):
-    """Interpolation monotone par morceaux, sans dépassement."""
-    t, v = np.asarray(t, float), np.asarray(v, float)
-    h = np.diff(t)
-    d = np.diff(v, axis=0) / h.reshape(-1, *[1] * (v.ndim - 1))
-    m = np.zeros_like(v)
-    m[0], m[-1] = d[0], d[-1]
-    if len(t) > 2:
-        a, b = d[:-1], d[1:]
-        w1, w2 = (2 * h[1:] + h[:-1]).reshape(-1, *[1] * (v.ndim - 1)), (h[1:] + 2 * h[:-1]).reshape(-1, *[1] * (v.ndim - 1))
-        with np.errstate(divide="ignore", invalid="ignore"):
-            m[1:-1] = np.where(a * b > 0, (w1 + w2) / (w1 / a + w2 / b), 0)
-
-    def f(q):
-        q = np.asarray(q, float)
-        i = np.clip(np.searchsorted(t, q, "right") - 1, 0, len(h) - 1)
-        k = [1] * (v.ndim - 1)
-        s, g = ((q - t[i]) / h[i]).reshape(-1, *k), h[i].reshape(-1, *k)
-        r = (2 * s**3 - 3 * s**2 + 1) * v[i] + (s**3 - 2 * s**2 + s) * g * m[i] + (3 * s**2 - 2 * s**3) * v[i + 1] + (s**3 - s**2) * g * m[i + 1]
-        return r if q.ndim else r[0]
-    return f
+SHELL = Shell(KEEL, CREASES, (6, 5, 5, 9, 8, 16, 9, 12, 8, 14), NOSE, TAIL, ((.10, .745), (.30, .945)),
+              lambda x, front: plan(x, .826 if front else .822, front), ((1.82, 1.38), (-1.98, -1.45)))
+front_z, rear_z = SHELL.front_z, SHELL.rear_z
 
 
-_net = pchip([-z for z, _ in KEEL], [p for _, p in KEEL])
-_nose, _tail = (pchip(*zip(*k)) for k in (NOSE, TAIL))
-_roof = pchip([-z for z, _ in ROOF], [y for _, y in ROOF])
-Z0, Z1 = -2.18, 2.18
-
-
-def bend(b, x, y, z):
-    """Place un point de section sur la vraie forme du nez et de la poupe."""
-    if z > 0:  # l'arrondi en plan part de loin, le relief du pare-chocs reste au bout
-        return z + float(b.smooth(1.82, Z1, z)) * (float(_nose(np.clip(y, .10, .745))) - Z1) - float(b.smooth(1.38, Z1, z)) * plan(x, .826, True)
-    return z + float(b.smooth(-1.98, Z0, z)) * (float(_tail(np.clip(y, .30, .945))) - Z0) + float(b.smooth(-1.45, Z0, z)) * plan(x, .822, False)
-
-
-def section(z, counts=(6, 5, 5, 9, 8, 16, 9, 12, 8, 14)):
-    """Demi-section lissée entre les arêtes vives ; counts : points par intervalle, l'axe bas en premier."""
-    p = _net(-z)
-    out = [(x, p[0][1]) for x in np.linspace(0, p[0][0], 14)[:-1]]
-    cuts = [0, *CREASES, len(p) - 1]
-    for a, b_ in zip(cuts, cuts[1:]):
-        q = p[a:b_ + 1]
-        t = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
-        f = pchip(t, q)
-        if b_ == len(p) - 1:  # capot et malle : bombé régulier jusqu'à l'axe
-            for k in np.linspace(1, 0, 14):
-                out.append((q[0][0] * k, q[1][1] + (q[0][1] - q[1][1]) * k ** 2.2))
-            continue
-        for i in range(b_ - a):
-            for s in np.linspace(t[i], t[i + 1], counts[a + i + 1] + 1)[:-1]:
-                out.append(tuple(f(s)))
-    return np.array(out)
-
-
-def body(b):
-    """Caisse : sections tendues entre les arêtes, bouts fermés par un carreau de Coons."""
-    zs = np.r_[np.linspace(Z0, -1.75, 26), np.linspace(-1.75, 1.75, 100)[1:-1], np.linspace(1.75, Z1, 26)]
-    halves = [section(z) for z in zs]
-    n = len(halves[0])
-    verts, faces = [], []
-    put = lambda x, y, z: verts.append((x, y - b.RIDE, bend(b, x, y, z)))
-    for z, h in zip(zs, halves):
-        for x, y in h:
-            put(x, y, z)
-        for x, y in h[-2:0:-1]:
-            put(-x, y, z)
-    m = 2 * n - 2
-    for k in range(len(zs) - 1):
-        faces += [(k * m + i, k * m + (i + 1) % m, (k + 1) * m + (i + 1) % m, (k + 1) * m + i) for i in range(m)]
-    for z, h in ((zs[0], halves[0]), (zs[-1], halves[-1])):
-        low, side, high = h[:14], h[13:n - 13], h[n - 14:][::-1]
-        low, high = (np.r_[[(-x, y) for x, y in e[:0:-1]], e] for e in (low, high))
-        u = np.linspace(0, 1, len(low))[:, None, None]
-        v = ((side[:, 1] - side[0, 1]) / (side[-1, 1] - side[0, 1]))[None, :, None]
-        left = np.c_[-side[:, 0], side[:, 1]]
-        grid = (1 - v) * low[:, None] + v * high[:, None] + (1 - u) * left[None] + u * side[None]
-        grid -= (1 - u) * (1 - v) * low[0] + u * (1 - v) * low[-1] + (1 - u) * v * high[0] + u * v * high[-1]
-        base, (a, c) = len(verts), grid.shape[:2]
-        for x, y in grid.reshape(-1, 2):
-            put(x, y, z)
-        faces += [(base + i * c + j, base + (i + 1) * c + j, base + (i + 1) * c + j + 1, base + i * c + j + 1) for i in range(a - 1) for j in range(c - 1)]
-    ob = b.to_object("caisse", verts, faces, b.BODY)
-    ob["tex"] = b.CARTEX
-    b.outward(ob)
-    for wz in (b.WHEEL_Z, -b.WHEEL_Z):
-        for s in (1, -1):
-            b.bpy.ops.mesh.primitive_cylinder_add(vertices=80, radius=.372, depth=.42, location=b.to_bl((s * .80, b.WHEEL_R - b.RIDE + .008, wz)), rotation=(0, np.pi / 2, 0))
-            cut = b.bpy.context.object
-            b.apply(ob, dict(type="BOOLEAN", object=cut, operation="DIFFERENCE", solver="EXACT"))
-            b.bpy.data.objects.remove(cut)
-            b.outward(ob)
-    b.shade(ob, 24)
-
-
-def greenhouse(b):
-    """Habitacle : montants inclinés, pare-brise et lunette galbés en plan."""
-    verts, faces, rings = [], [], []
-    for z in np.linspace(ROOF[-1][0], ROOF[0][0], 130):
-        top, yb = float(_roof(-z)), .885
-        top = max(top, yb + .006)
+def cabin(b):
+    def wall(y, z):
         tuck = .050 * float(b.smooth(-.75, -1.45, z)) + .012 * float(b.smooth(.45, .95, z))
-        wall = lambda y: .722 - .470 * (y - .905) - .10 * max(y - 1.20, 0) + .016 * np.sin(np.pi * np.clip((y - .905) / .40, 0, 1)) - tuck
-        r = min(.060, (top - yb) * .45)
-        crown = .040 * min(1, (top - yb) / .25)
-        half = [(wall(y), y) for y in np.linspace(yb, top - .86 * r - crown, 22)]
-        xc, yc = half[-1]
-        for a in np.linspace(0, np.pi / 2, 9)[1:]:
-            half.append((xc - r * 1.25 * (1 - np.cos(a)), yc + r * .86 * np.sin(a)))
-        xe, ye = half[-1]
-        half += [(xe * x, ye + (top - ye) * (1 - x ** 2.2)) for x in np.linspace(1, 0, 15)[1:]]
-        ring = half + [(-x, y) for x, y in half[-2::-1]]
-        rings.append(len(verts))
-        for x, y in ring:
-            w = min(abs(x) / .66, 1.15) ** 2
-            verts.append((x, y - b.RIDE, z - .195 * w * float(b.smooth(.02, .62, z)) + .165 * w * float(b.smooth(-.85, -1.50, z))))
-    n = len(ring)
-    for p, q in zip(rings, rings[1:]):
-        faces += [(p + i, p + i + 1, q + i + 1, q + i) for i in range(n - 1)]
-    ob = b.to_object("habitacle", verts, faces, b.BODY)
-    ob["tex"] = b.CARTEX
-    b.shade(ob, 40)
+        return .722 - .470 * (y - .905) - .10 * max(y - 1.20, 0) + .016 * np.sin(np.pi * np.clip((y - .905) / .40, 0, 1)) - tuck
+    greenhouse(b, ROOF, .885, wall, .040, .060,
+               lambda z, w: z - .195 * w * float(b.smooth(.02, .62, z)) + .165 * w * float(b.smooth(-.85, -1.50, z)))
 
 
 # --- dessin : contours relevés, côté gauche, en (x, y, z)
@@ -180,82 +71,14 @@ FENTES = [(.575, .390, .098, .019), (.582, .337, .088, .019), (.510, .230, .112,
 SILVER, RED, WHITE = (190, 193, 198), (205, 54, 50), (208, 210, 214)
 
 
-def front_z(x, y):
-    return float(_nose(np.clip(y, .10, .745))) - plan(x, .826, True)
-
-
-def rear_z(x, y):
-    return float(_tail(np.clip(y, .30, .945))) + plan(x, .822, False)
-
-
-def hollow(b, ob, x, y, w, h, floor):
-    """Creuse une ouverture rectangulaire jusqu'à z = floor ; la découpe exacte échoue parfois : on décale à peine."""
-    volume = lambda: sum(q.area * q.normal.dot(q.center) for q in ob.data.polygons)
-    whole, before = ob.data.copy(), volume()
-    for nudge in (0, .0011, -.0017, .0029, -.0037):
-        cut = b.rbox("creux", (x + nudge, y + nudge, floor + .25), (2 * w, 2 * h, .5), b.PLASTIC, b.DARK, 0)
-        b.apply(ob, dict(type="BOOLEAN", object=cut, operation="DIFFERENCE", solver="EXACT"))
-        b.bpy.data.objects.remove(cut)
-        if .9 * before < volume() < before - 1e-6:
-            return
-        ob.data = whole.copy()
-    raise RuntimeError("ouverture impossible à creuser")
-
-
-def sweep(b, name, rings, mat, color, angle=35):
-    """Peau tendue entre des contours fermés de même taille, bouts bouchés."""
-    n = len(rings[0])
-    verts = [(x, y - b.RIDE, z) for r in rings for x, y, z in r]
-    faces = [(k * n + i, k * n + (i + 1) % n, (k + 1) * n + (i + 1) % n, (k + 1) * n + i) for k in range(len(rings) - 1) for i in range(n)]
-    faces += [tuple(range(n)), tuple(range(len(verts) - n, len(verts)))]
-    ob = b.to_object(name, verts, faces, mat)
-    ob["color"] = color
-    b.shade(ob, angle)
-    return ob
-
-
-def slat(b, y0, y1, half):
-    """Lame de calandre qui suit l'arrondi du nez."""
-    rings = []
-    for x in np.linspace(-half, half, 25):
-        a, c = front_z(x, y0), front_z(x, y1)
-        rings.append([(x, y0, a - .034), (x, y0, a - .006), (x, y0 + .004, a), (x, y1 - .004, c), (x, y1, c - .006), (x, y1, c - .034)])
-    sweep(b, "lame_calandre", rings, b.PAINT, (1, 1, 1))
-
-
-def lining(b, x, y, w, h, deep):
-    """Fond noir d'une ouverture : il cache les parois, qui garderaient la couleur de la caisse."""
-    rings = []
-    for q in np.linspace(x - w - .003, x + w + .003, 13):
-        z = [front_z(q, v) for v in (y - h, y + h)]
-        rings.append([(q, y - h - .003, min(z) - deep - .05), (q, y - h - .003, z[0] - deep), (q, y + h + .003, z[1] - deep), (q, y + h + .003, min(z) - deep - .05)])
-    sweep(b, "fond", rings, b.PLASTIC, (.012, .012, .014))
-
-
 def mirror(b, s):
     """Rétroviseur arrondi et son pied, qui prolongent la ligne de la porte."""
-    def skin(name, keys, power):
-        ring = []
-        for x, cy, cz, hy, hz in keys:
-            a = np.linspace(0, 2 * np.pi, 28, endpoint=False)
-            ring.append([(s * x, cy + hy * np.sign(np.sin(q)) * abs(np.sin(q)) ** power, cz + hz * np.sign(np.cos(q)) * abs(np.cos(q)) ** power) for q in a])
-        sweep(b, name, ring, b.PAINT, (1, 1, 1), 50)
-    skin("retro", [(.923, .984, .306, .022, .020), (.919, .983, .309, .036, .034), (.908, .982, .315, .046, .046), (.880, .981, .328, .051, .053), (.840, .980, .348, .053, .056),
-                   (.800, .978, .368, .051, .054), (.778, .975, .380, .045, .047), (.766, .972, .387, .034, .035), (.761, .971, .390, .018, .018)], .62)
-    skin("retro_pied", [(.812, .944, .378, .020, .030), (.790, .938, .400, .021, .042), (.760, .927, .440, .022, .058), (.700, .910, .490, .026, .080)], .7)
+    rounded(b, "retro", s, [(.923, .984, .306, .022, .020), (.919, .983, .309, .036, .034), (.908, .982, .315, .046, .046), (.880, .981, .328, .051, .053), (.840, .980, .348, .053, .056),
+                   (.800, .978, .368, .051, .054), (.778, .975, .380, .045, .047), (.766, .972, .387, .034, .035), (.761, .971, .390, .018, .018)], .62, b.PAINT, (1, 1, 1))
+    rounded(b, "retro_pied", s, [(.812, .944, .378, .020, .030), (.790, .938, .400, .021, .042), (.760, .927, .440, .022, .058), (.700, .910, .490, .026, .080)], .7, b.PAINT, (1, 1, 1))
     glass = [[(s * x, .980 - h, z + .003), (s * x, .980 + h, z + .003), (s * x, .980 + h, z - .004), (s * x, .980 - h, z - .004)]
              for x, h, z in ((.790, .032, .3185), (.798, .039, .3145), (.895, .037, .2685), (.903, .030, .2645))]
     sweep(b, "retro_glace", glass, b.CHROME, (.70, .75, .80))
-
-
-def stick(b, name, p, q, w, h):
-    """Baguette de section w x h entre deux points."""
-    p, q = np.array(p), np.array(q)
-    d = (q - p) / np.linalg.norm(q - p)
-    s = np.cross(d, [0, 1, 0])
-    s = s / np.linalg.norm(s) * w / 2
-    u = np.array([0, h / 2, 0])
-    sweep(b, name, [[tuple(e + s + u), tuple(e - s + u), tuple(e - s - u), tuple(e + s - u)] for e in (p, q)], b.PLASTIC, b.DARK)
 
 
 def wing(b):
@@ -295,12 +118,7 @@ def round_light(b, x, y, r=.066):
 
 
 def details(b, c):
-    skin, glass = b.bpy.data.objects["caisse"], b.bpy.data.objects["habitacle"]
-
-    def above(x, z):
-        """Hauteur de la tôle ou de la vitre vue du dessus."""
-        hits = [ob.ray_cast(b.to_bl((x, 2, z)), (0, 0, -1)) for ob in (skin, glass)]
-        return max(h[1][2] for h in hits if h[0]) + b.RIDE
+    skin = b.bpy.data.objects["caisse"]
 
     hollow(b, skin, *BOUCHE, 2.085)
     hollow(b, skin, 0, .6525, .300, .0455, 2.085)  # calandre
@@ -308,28 +126,28 @@ def details(b, c):
         for s in (1, -1):
             hollow(b, skin, s * x, y, w, h, 1.955)
     b.shade(skin, 24)
-    lining(b, *BOUCHE, .050)
-    lining(b, 0, .6525, .300, .0455, .026)
+    lining(b, front_z, *BOUCHE, .050)
+    lining(b, front_z, 0, .6525, .300, .0455, .026)
     for x, y, w, h in FENTES:
         for s in (1, -1):
-            lining(b, s * x, y, w, h, .022)
-    slat(b, .671, .691, .302)
-    slat(b, .637, .659, .302)
+            lining(b, front_z, s * x, y, w, h, .022)
+    slat(b, front_z, .671, .691, .302, b.PAINT, (1, 1, 1))
+    slat(b, front_z, .637, .659, .302, b.PAINT, (1, 1, 1))
     plate = b.rbox("plaque", (0, .412, 2.226), (.52, .110, .010), b.BODY, (1, 1, 1), .002)
     plate["tex"] = b.CARTEX
 
     for s in (1, -1):
         mirror(b, s)
         b.rbox("poignee", (s * .8055, .812, -.414), (.014, .046, .150), b.PAINT, (1, 1, 1), .006)
-        b.rbox("gicleur", (s * .255, above(s * .255, 1.06) + .003, 1.06), (.022, .008, .014), b.PLASTIC, b.DARK, .002)
+        b.rbox("gicleur", (s * .255, above(b, s * .255, 1.06) + .003, 1.06), (.022, .008, .014), b.PLASTIC, b.DARK, .002)
         b.rbox("crochet", (s * .485, .440, rear_z(.485, .44) - .012), (.012, .052, .044), b.PLASTIC, b.DARK, .004)
         for x, y in FEUX:
             round_light(b, s * x, y)
     # Essuie-glaces posés au bas du pare-brise et de la lunette
     for p, q in (((.10, .905), (.56, .770)), ((-.44, .825), (.02, .900)), ((0, -1.600), (-.470, -1.500))):
         (x0, z0), (x1, z1) = p, q
-        stick(b, "essuie_glace", (x0, above(x0, z0) + .010, z0), (x1, above(x1, z1) + .012, z1), .016, .012)
-    b.rbox("essuie_glace_ar", (0, above(0, -1.625) + .012, -1.625), (.040, .035, .050), b.PLASTIC, b.DARK, .008)
+        stick(b, "essuie_glace", (x0, above(b, x0, z0) + .010, z0), (x1, above(b, x1, z1) + .012, z1), .016, .012)
+    b.rbox("essuie_glace_ar", (0, above(b, 0, -1.625) + .012, -1.625), (.040, .035, .050), b.PLASTIC, b.DARK, .008)
 
     b.lathe("echappement", [(.026, .16), (.036, .16), (.036, -.050), (.031, -.052), (.029, -.040), (.027, .10)], (.490, .325, -2.180), "z", b.CHROME, (.75, .75, .77), 36)
     b.lathe("echappement_fond", [(.028, .02), (0, .02)], (.490, .325, -2.180), "z", b.PLASTIC, (.01, .01, .012), 30)
@@ -453,14 +271,4 @@ def paint(t, v, c):
     r.text(-.264, .782, "R", .038, RED)
 
 
-def inside(p, poly):
-    """Point dans un polygone, en comptant les bords franchis."""
-    x, y = p
-    hit = False
-    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
-        if (y0 > y) != (y1 > y) and x < (x1 - x0) * (y - y0) / (y1 - y0) + x0:
-            hit = not hit
-    return hit
-
-
-CAR = dict(shape=lambda b: (body(b), greenhouse(b)), details=details, paint=paint, rally=False)
+CAR = dict(shape=lambda b: (SHELL.body(b), cabin(b)), details=details, paint=paint, rally=False)

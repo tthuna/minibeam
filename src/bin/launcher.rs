@@ -20,11 +20,19 @@ use ui::{Ui, DIM, YELLOW};
 const SOURCE: &str = "https://github.com/tthuna/minibeam/releases";
 const EXE: &str = "MiniBeam.exe";
 /// À augmenter à chaque changement du lanceur : les anciens se remplacent d'eux-mêmes.
-const LAUNCHER: u32 = 2;
+const LAUNCHER: u32 = 3;
 const LAUNCHER_EXE: &str = "MiniBeam-Launcher.exe";
 /// Passé au lanceur fraîchement remplacé, pour ne jamais tourner en boucle.
 const UPDATED: &str = "--updated";
 const VISIBLE: usize = 5;
+
+/// Enregistre l'image en cours puis quitte (captures automatiques).
+#[cfg(debug_assertions)]
+fn capture(path: &str) {
+    unsafe { get_internal_gl().flush() };
+    get_screen_data().export_png(path);
+    std::process::exit(0);
+}
 
 /// Trois nombres, puis la lettre de révision : 0 sans lettre, 1 pour « a », 2 pour « b »...
 type Id = [u32; 4];

@@ -1,12 +1,12 @@
 # MiniBeam
 
-Petit jeu de voitures à carrosserie déformable, en multijoueur, sur six tracés : Nevers Magny-Cours, la route 33 du mont Haruna, Spa-Francorchamps, Montréal tel qu'en 1988, la Nordschleife du Nürburgring et l'Autobahn A 5. Vingt et une voitures, de la Renault Super 5 GT Turbo à la Ferrari F40. Windows 10 ou 11.
+Petit jeu de voitures à carrosserie déformable, en multijoueur, sur six tracés : Nevers Magny-Cours, la route 33 du mont Haruna, Spa-Francorchamps, Montréal tel qu'en 1988, la Nordschleife du Nürburgring et l'Autobahn A 5. Vingt et une voitures, de la Renault Super 5 GT Turbo à la Ferrari F40. Windows 10 ou 11, carte graphique compatible Vulkan ou DirectX 12.
 
 **[Télécharger le lanceur](https://github.com/tthuna/minibeam/releases/latest/download/MiniBeam-Launcher.exe)** : il installe le jeu et le garde à jour.
 
 Si Windows affiche « Windows a protégé votre ordinateur » : Informations complémentaires, puis Exécuter quand même (l'exe n'est pas signé).
 
-Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte choisit « Jouer », les autres « Rejoindre un ami » avec son adresse IP (Radmin VPN, port UDP 7777).
+Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte choisit « Jouer », les autres « Rejoindre un ami » avec son adresse IP (Radmin VPN, port UDP 7777). Chaque PC calcule sa propre voiture : elle répond tout de suite, même avec une connexion lente, et les autres joueurs la voient avec un léger retard.
 
 ## Commandes
 
@@ -28,6 +28,10 @@ On y choisit aussi :
 - **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar. Les Skyline GT-R ont en plus le cadran du couple envoyé aux roues avant, en kg·m.
 - **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.
 - **Antiblocage (ABS)** : coupé, un frein gardé enfoncé bloque les roues ; il faut freiner par impulsions. Activé, il laisse tourner pendant le freinage.
+
+## Objets à renverser
+
+Cônes, piles de pneus, bottes de paille, barrières en plastique et panneaux de virage bordent tous les tracés, hors de la trajectoire ; sur l'Autobahn, ils forment des chantiers sur la bande d'arrêt d'urgence. Ils volent, roulent et s'entrechoquent, et les plus lourds ralentissent la voiture. Tous les joueurs voient les mêmes. Un objet renversé revient à sa place au bout de 25 secondes, quand personne n'est à proximité.
 
 ## Nuit et phares
 

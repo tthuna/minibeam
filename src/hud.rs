@@ -1,10 +1,11 @@
 //! Affichage en course : compteurs au choix, pression du turbo, mini-carte et aides à la conduite.
 
+use crate::engine::*;
 use crate::physics::{NEUTRAL, REVERSE, center, forward, NO_ABS, NO_TCS, REDLINE, SPECS};
 use crate::render::CarView;
 use crate::track::Track;
 use crate::ui::{Ui, DIM, YELLOW};
-use macroquad::prelude::*;
+use glam::{vec2, Vec2, Vec3};
 
 /// Styles du compte-tours.
 pub const GAUGES: [&str; 4] = ["Arc numérique", "Cadrans à aiguille", "Barre de course", "Discret"];
@@ -134,8 +135,8 @@ fn dial(ui: &Ui, (cx, cy): (f32, f32), r: f32, value: f32, range: (f32, f32), st
     let k = Ui::scale();
     let c = vec2(cx, cy) * k;
     let angle = |v: f32| 135.0 + 270.0 * ((v - range.0) / (range.1 - range.0)).clamp(0.0, 1.0);
-    draw_poly(c.x, c.y, 64, (r + 10.0) * k, 0.0, Color::new(0.02, 0.025, 0.035, 0.85));
-    draw_poly_lines(c.x, c.y, 64, (r + 10.0) * k, 0.0, 2.0 * k, Color::new(0.75, 0.78, 0.82, 0.8));
+    draw_circle(c.x, c.y, (r + 10.0) * k, Color::new(0.02, 0.025, 0.035, 0.85));
+    draw_ring(c.x, c.y, (r + 10.0) * k, 2.0 * k, Color::new(0.75, 0.78, 0.82, 0.8));
     let count = ((range.1 - range.0) / step).round() as usize;
     for i in 0..=count * 2 {
         let v = range.0 + step * i as f32 * 0.5;
@@ -252,7 +253,7 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
         }
         _ => {
             let (cx, cy, r) = (w - 130.0, h - 115.0, 92.0);
-            draw_poly(cx * k, cy * k, 64, (r + 14.0) * k, 0.0, PANEL);
+            draw_circle(cx * k, cy * k, (r + 14.0) * k, PANEL);
             const STEPS: usize = 48;
             for i in 0..STEPS {
                 let at = (i as f32 + 0.5) / STEPS as f32;
@@ -306,14 +307,12 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
 }
 
 /// Rétroviseur en haut de l'écran ; l'image est retournée, comme dans un miroir.
-pub fn mirror(image: &Texture2D) {
+pub fn mirror(image: &wgpu::TextureView) {
     let k = Ui::scale();
     let (w, h) = (MIRROR.0 * k, MIRROR.1 * k);
     let (x, y, rim) = ((screen_width() - w) / 2.0, 12.0 * k, 4.0 * k);
     draw_rectangle(x - rim, y - rim, w + rim * 2.0, h + rim * 2.0, Color::new(0.015, 0.016, 0.02, 1.0));
-    // Une cible de rendu est stockée de bas en haut : elle s'affiche déjà à l'endroit une fois retournée en y.
-    let params = DrawTextureParams { dest_size: Some(vec2(w, h)), flip_x: true, flip_y: true, ..Default::default() };
-    draw_texture_ex(image, x, y, WHITE, params);
+    draw_mirrored(image, x, y, w, h);
 }
 
 /// Plan du circuit en bas à gauche, nord en haut ; `me` : indice du joueur dans `cars`.

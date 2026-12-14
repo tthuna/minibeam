@@ -5,7 +5,7 @@
 use crate::physics::Obb;
 use crate::render::Vertex;
 use crate::track::Track;
-use macroquad::math::{vec2, vec3, Mat3, Vec2, Vec3};
+use glam::{vec2, vec3, Mat3, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
@@ -158,11 +158,10 @@ impl Decor {
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
         let out = self.groups.entry(texture).or_default();
         for k in 0..4 {
-            let m = n[k].normalize_or_zero() * 127.0 + 128.0;
             out.push(Vertex {
                 pos: p[k],
                 uv: vec2(uv[k].0, uv[k].1),
-                normal: [m.x as u8, m.y as u8, m.z as u8, 0],
+                normal: crate::render::normal(n[k].normalize_or_zero()),
                 color: [byte(color[0]), byte(color[1]), byte(color[2]), material],
             });
         }

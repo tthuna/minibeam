@@ -6,12 +6,15 @@ mod controls;
 #[cfg(debug_assertions)]
 mod dev;
 mod effects;
+mod engine;
 mod hud;
 mod lamps;
 mod menu;
 mod net;
 mod physics;
+mod props;
 mod render;
+mod session;
 mod shaders;
 mod touge;
 mod track;
@@ -19,31 +22,16 @@ mod ui;
 
 use audio::{Audio, CarSound, Listener, Sound};
 use controls::Controls;
-use effects::{Contact, Effects};
-use macroquad::prelude::*;
+use effects::Effects;
+use engine::*;
+use glam::*;
 use menu::App;
-use net::Snapshot;
 use physics::*;
-use render::{CarView, Mirror, Renderer, Scene};
-use std::collections::VecDeque;
-use std::net::{SocketAddr, UdpSocket};
+use render::{Mirror, Renderer, Scene};
+use session::{Replay, Session, Setup};
+use std::net::SocketAddr;
 use track::Surface;
 use ui::{Ui, YELLOW};
-
-/// Retard d'affichage, en ticks, pour absorber la gigue réseau.
-const DELAY: f64 = 2.0;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Slip {
-    None,
-    Locked,
-    Spinning,
-}
-
-/// Historique d'une voiture reçue du réseau.
-/// Régime au ralenti, et chute du régime embrayage ouvert, en tours par minute et par seconde.
-const IDLE: f32 = 900.0;
-const COAST: f32 = 2_800.0;
 
 /// Déplacement de la caméra voulu par le joueur, à la souris.
 struct FreeCamera {
@@ -70,7 +58,7 @@ impl FreeCamera {
             return;
         }
         let held = [MouseButton::Left, MouseButton::Right].into_iter().any(|b| is_mouse_button_down(b) && !is_mouse_button_pressed(b));
-        let wheel = mouse_wheel().1;
+        let wheel = mouse_wheel();
         if held && moved != Vec2::ZERO || wheel != 0.0 {
             self.returning = false;
         }
@@ -115,156 +103,6 @@ impl FreeCamera {
     }
 }
 
-#[derive(Default)]
-struct Replay {
-    snaps: VecDeque<Snapshot>,
-    spin: [f32; 4],
-    speed: f32,
-    rpm: f32,
-    gear: usize,
-    /// Rapport choisi par le joueur ; 0 en boîte automatique.
-    manual: u8,
-    /// Rapport engagé, 0 pour la première.
-    engaged: u8,
-    throttle: bool,
-    model: u8,
-    /// Pédale d'embrayage enfoncée.
-    clutch: bool,
-    keys: u8,
-    limits: u8,
-    boost: f32,
-    front_torque: f32,
-    /// Avancement de l'allumage des phares, de 0 à 1.
-    lights: f32,
-    /// Violence du dernier choc, en m/s perdus d'un tick à l'autre ; remis à zéro une fois joué.
-    impact: f32,
-    wheels: [Vec3; 4],
-}
-
-fn velocity(a: &Snapshot, b: &Snapshot, from: impl Fn(&Snapshot) -> Vec3) -> Vec3 {
-    (from(b) - from(a)) / ((b.tick - a.tick).max(1) as f32 * TICK)
-}
-
-impl Replay {
-    fn push(&mut self, s: Snapshot) {
-        if self.snaps.back().is_some_and(|last| s.tick <= last.tick) {
-            return; // paquet en retard ou en double
-        }
-        self.snaps.push_back(s);
-        if self.snaps.len() > 30 {
-            self.snaps.pop_front();
-        }
-        if let [.., a, b, c] = self.snaps.make_contiguous() {
-            let mid = |s: &Snapshot| center(&s.points);
-            let shock = (velocity(b, c, mid) - velocity(a, b, mid)).length();
-            // Une réparation arrête aussi la voiture net : ce n'est pas un choc.
-            let repaired = (a.keys | b.keys | c.keys) & RESET != 0 || mid(b).distance(mid(c)) > 2.0;
-            if !repaired && c.tick - a.tick <= 4 {
-                self.impact = self.impact.max(shock);
-            }
-        }
-    }
-
-    /// Points et braquage interpolés à l'instant `tick`.
-    fn sample(&mut self, tick: f64, dt: f32) -> Option<CarView> {
-        while self.snaps.len() > 2 && self.snaps[1].tick as f64 <= tick {
-            self.snaps.pop_front();
-        }
-        let a = self.snaps.front()?;
-        let b = self.snaps.get(1).unwrap_or(a);
-        let span = (b.tick - a.tick).max(1) as f32;
-        let moved = center(&b.points) - center(&a.points);
-        // Au-delà de 2 m par tick (430 km/h) c'est une réapparition : pas d'interpolation.
-        let teleport = moved.length() > 2.0 * span;
-        let t = if teleport { 1.0 } else { ((tick - a.tick as f64) as f32 / span).clamp(0.0, 1.0) };
-        if !teleport && b.tick > a.tick {
-            self.speed = moved.dot(forward(&b.points)) / (span * TICK);
-            self.wheels = std::array::from_fn(|w| velocity(a, b, |s| s.points[NODES + w]));
-        }
-        (self.keys, self.limits, self.boost, self.front_torque) = (b.keys, b.limits, b.boost, b.front_torque);
-        let step = dt / lamps::duration(b.look.model);
-        self.lights = if b.lights { (self.lights + step).min(1.0) } else { (self.lights - step).max(0.0) };
-        for w in 0..4 {
-            let rolling = match self.wheelslip(w) {
-                Slip::None => self.speed,
-                Slip::Locked => 0.0,
-                Slip::Spinning => self.speed + 12.0,
-            };
-            self.spin[w] += rolling * dt / WHEEL_RADIUS;
-        }
-        self.throttle = b.keys & THROTTLE != 0 && !b.shifting;
-        let launch = if self.throttle && self.speed.abs() < 5.0 { 3200.0 } else { 0.0 };
-        (self.manual, self.engaged, self.model) = (b.gear, b.engaged, b.look.model);
-        self.clutch = b.clutch;
-        // Roues qui patinent : le moteur s'emballe.
-        let flare = if (0..4).any(|w| self.wheelslip(w) == Slip::Spinning) { 1500.0 } else { 0.0 };
-        let (shifting, engaged) = (b.shifting, b.engaged);
-        let view = CarView {
-            points: std::array::from_fn(|i| a.points[i].lerp(b.points[i], t)),
-            steer: a.steer + (b.steer - a.steer) * t,
-            spin: self.spin,
-            look: b.look,
-            brake: b.keys & (BRAKE | HANDBRAKE) != 0,
-            lights: self.lights,
-        };
-        self.rev(shifting, engaged, flare, launch, dt);
-        Some(view)
-    }
-
-    /// Fait évoluer le régime moteur ; `least` : régime tenu au démarrage, `flare` : emballement des roues.
-    fn rev(&mut self, shifting: bool, engaged: u8, flare: f32, least: f32, dt: f32) {
-        let open = engaged + 1 == NEUTRAL || self.clutch;
-        let revving = open && self.throttle;
-        let (target, fall) = if shifting || open {
-            // Embrayage ouvert, gaz relâchés : le moteur ralentit seul, retenu par son volant d'inertie.
-            (if revving { REDLINE } else { IDLE }, COAST)
-        } else {
-            // Puis l'embrayage ramène le régime à celui des roues.
-            ((drivetrain(self.model, self.speed, engaged + 1).1 + flare).max(least).min(REDLINE), 9_000.0)
-        };
-        let rise = if revving { 8_000.0 } else { 14_000.0 };
-        let near = (target - self.rpm) * (dt * 12.0).min(1.0);
-        self.rpm = (self.rpm + near.clamp(-fall * dt, rise * dt)).max(IDLE);
-    }
-
-    /// Une roue bloquée ou qui patine, quand l'aide correspondante est coupée.
-    fn wheelslip(&self, w: usize) -> Slip {
-        if (self.keys & NO_ABS != 0 && self.limits & 1 << w != 0) || (self.keys & HANDBRAKE != 0 && w < 2) {
-            Slip::Locked
-        } else if self.keys & NO_TCS != 0 && self.limits & 16 << w != 0 {
-            Slip::Spinning
-        } else {
-            Slip::None
-        }
-    }
-
-    /// Roues au contact du sol, avec leur glissement.
-    fn contacts(&self, id: usize, view: &CarView) -> Vec<Contact> {
-        (0..4)
-            .filter_map(|w| {
-                let center = view.points[NODES + w];
-                let (floor, _) = track::current().ground(center.x, center.z);
-                if center.y - floor > WHEEL_RADIUS + 0.08 {
-                    return None;
-                }
-                let (fwd, up) = wheel_frame(&view.points, w, view.steer);
-                let v = self.wheels[w];
-                let scrub = if v.length() > 2.0 { scrub(w, v, fwd, up) } else { 0.0 };
-                let locked = match self.wheelslip(w) {
-                    Slip::None => 0.0,
-                    Slip::Locked => (v.length() / 8.0).min(1.0),
-                    Slip::Spinning => 0.75,
-                };
-                // Un pneu crisse près de sa limite, mais ne marque la route que s'il glisse pour de bon.
-                let slip = ((scrub - SKID) / 1.8).clamp(0.0, 1.0).max(locked);
-                let squeal = ((scrub - 0.9) / 2.0).clamp(0.0, 1.0).max(locked);
-                let surface = track::current().surface(center.x, center.z);
-                Some(Contact { car: id, wheel: w, center, velocity: v, slip, squeal, surface })
-            })
-            .collect()
-    }
-}
-
 fn read_keys(controls: &Controls) -> u8 {
     #[cfg(debug_assertions)]
     if dev::keys() != 0 {
@@ -290,7 +128,7 @@ fn onboard(p: &[Vec3; POINTS], view: u8) -> (Vec3, Vec3, f32) {
 }
 
 /// Joue les sons ponctuels d'une voiture : passage de rapport, décharge du turbo, chocs.
-fn one_shots(audio: &mut Audio, car: &mut Replay, model: u8, was_throttle: bool, gain: f32) {
+fn one_shots(audio: &mut Audio, car: &mut Replay, model: u8, gain: f32) {
     let gear = car.engaged as usize;
     let turbo = SPECS[model as usize].boost > 0.0;
     if gear != car.gear {
@@ -299,8 +137,10 @@ fn one_shots(audio: &mut Audio, car: &mut Replay, model: u8, was_throttle: bool,
         }
         car.gear = gear;
     }
-    if turbo && was_throttle && !car.throttle && car.boost > 0.5 {
-        audio.play(Sound::Blowoff, 0.5 * gain);
+    if turbo && car.lifted && car.boost > 0.3 {
+        // Plus la pression était forte, plus la décharge est longue et franche.
+        let sound = if car.boost > 0.7 { Sound::Blowoff } else { Sound::Puff };
+        audio.play_at(sound, (0.35 + 0.5 * car.boost) * gain, 0.92 + 0.16 * (model % 4) as f64 / 3.0);
     }
     if car.impact > 1.6 {
         let sound = if car.impact > 4.0 { Sound::Crash } else { Sound::Bump };
@@ -310,15 +150,22 @@ fn one_shots(audio: &mut Audio, car: &mut Replay, model: u8, was_throttle: bool,
     }
 }
 
+/// Fait entendre les objets heurtés : sourd pour les lourds, aigu pour les légers.
+fn knocks(audio: &mut Audio, seen: &mut props::Seen, ear: Vec3, silence: &mut f32, dt: f32) {
+    *silence = (*silence - dt).max(0.0);
+    let loud = |k: &props::Knock| (k.force / 12.0).min(1.0) * (k.kind.mass() / 28.0).powf(0.35) / (1.0 + (k.pos.distance(ear) / 14.0).powi(2));
+    let best = seen.knocks.drain(..).max_by(|a, b| loud(a).total_cmp(&loud(b)));
+    if let Some(k) = best.filter(|k| *silence == 0.0 && loud(k) > 0.02) {
+        audio.play_at(Sound::Bump, loud(&k) * 0.8, 1.9 - 0.8 * (k.kind.mass() as f64 / 28.0).sqrt());
+        *silence = 0.06;
+    }
+}
+
 /// Une partie, jusqu'au retour au menu.
 async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
-    let socket = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.set_nonblocking(true).map(|_| s));
-    let socket = socket.map_err(|e| format!("Réseau indisponible : {e}"))?;
-    let mut replays: [Replay; net::MAX_PLAYERS] = Default::default();
+    let mut play = Session::new(host, app.look).map_err(|e| format!("Réseau indisponible : {e}"))?;
     let mut effects = Effects::default();
-    let mut me = 0;
-    let (mut latest, mut last_packet, started) = (0u32, get_time(), get_time());
-    let mut view_tick = 0.0f64;
+    let (mut silence, started) = (0.0, get_time());
     let mut eye = Vec3::splat(f32::MAX);
     let mut gear = app.controls.manual() as u8;
     // Dernière demande de rapport refusée, faute d'avoir débrayé
@@ -362,8 +209,8 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             // Une voiture réparée repart arrêtée, donc en première.
             gear = match gear {
                 _ if keys & RESET != 0 => 1,
-                0 => replays[me].engaged + 1, // boîte manuelle choisie en pleine partie
-                _ => shift(app.look.model, gear, step, replays[me].speed),
+                0 => play.mine().engaged + 1, // boîte manuelle choisie en pleine partie
+                _ => shift(app.look.model, gear, step, play.mine().speed),
             };
         } else {
             gear = 0;
@@ -372,45 +219,24 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             lights = !lights;
             app.audio.play(Sound::Click, 0.6);
         }
-        net::send_keys(&socket, host, keys, net::Setup { gear, full, clutch, lights, realistic: app.prefs.realistic, assist: app.prefs.assist, grip: app.prefs.grip }, app.look);
-        net::receive(&socket, |data, from| {
-            let Some(s) = net::decode(data).filter(|_| from == host) else { return };
-            // L'hôte a redémarré : ses ticks repartent de zéro.
-            if s.tick.saturating_add(300) < latest {
-                replays = Default::default();
-                latest = 0;
+        if play.receive() {
+            // L'hôte a choisi un autre circuit : fumée et traces n'y ont plus leur place.
+            effects = Effects::default();
+        }
+        if night != play.night {
+            (night, lights) = (play.night, play.night == Some(true));
+            #[cfg(debug_assertions)]
+            {
+                lights |= dev::lights();
             }
-            if s.map != track::current_map() {
-                // L'hôte a choisi un autre circuit : fumée et traces n'y ont plus leur place.
-                track::set_current_map(s.map);
-                replays = Default::default();
-                effects = Effects::default();
-            }
-            me = s.you;
-            if night != Some(s.night) {
-                (night, lights) = (Some(s.night), s.night);
-                #[cfg(debug_assertions)]
-                {
-                    lights |= dev::lights();
-                }
-            }
-            latest = latest.max(s.tick);
-            last_packet = get_time();
-            replays[s.car].push(s);
-        });
-
-        view_tick += (dt / TICK) as f64;
-        let drift = latest as f64 - DELAY - view_tick;
-        view_tick += if drift.abs() > 15.0 { drift } else { drift * dt as f64 * 2.0 };
+        }
+        // Sa propre voiture est calculée ici même : elle répond sans attendre l'hôte.
+        play.advance(dt, keys, &Setup { gear, full, clutch, lights, realistic: app.prefs.realistic, assist: app.prefs.assist, grip: app.prefs.grip });
+        let me = play.me;
 
         let (mut cars, mut sounds, mut mine, mut gravel) = (Vec::new(), Vec::new(), None, 0.0);
-        for (id, replay) in replays.iter_mut().enumerate() {
-            // Plus de nouvelles depuis 1 s alors que l'hôte émet : joueur parti.
-            if replay.snaps.back().is_some_and(|s| s.tick.saturating_add(60) < latest) {
-                *replay = Replay::default();
-            }
-            let was_throttle = replay.throttle;
-            let Some(view) = replay.sample(view_tick, dt) else { continue };
+        for (id, replay) in play.replays.iter_mut().enumerate() {
+            let Some(view) = replay.view.take() else { continue };
             let pos = center(&view.points);
             let contacts = replay.contacts(id, &view);
             let mut skid = 0.0f32;
@@ -427,9 +253,9 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             if replay.impact < 0.0 {
                 replay.impact = (replay.impact + dt * 4.0).min(0.0);
             }
-            one_shots(&mut app.audio, replay, view.look.model, was_throttle, gain);
+            one_shots(&mut app.audio, replay, view.look.model, gain);
             let (rpm, throttle) = (replay.rpm, replay.throttle);
-            sounds.push(CarSound { id, model: view.look.model, pos, rpm, throttle, skid });
+            sounds.push(CarSound { id, model: view.look.model, pos, rpm, throttle, boost: replay.boost, skid });
             if id == me {
                 mine = Some(cars.len());
             }
@@ -437,7 +263,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
         }
 
         if let Some(p) = mine.map(|i| &cars[i].points) {
-            let speed = replays[me].speed.abs();
+            let speed = play.mine().speed.abs();
             let target = center(p) + Vec3::Y * 0.75;
             let f = forward(p);
             #[cfg(debug_assertions)]
@@ -467,7 +293,9 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             let back = center(p) + Vec3::Y * 0.85 - flat * 1.2;
             let mirror = Mirror { eye: back, target: back - forward(p) * 10.0 - Vec3::Y * 0.35, fov: 0.36, hidden: mine };
             let mirror = Some(mirror).filter(|_| app.prefs.mirror);
-            app.renderer.draw(&Scene { garage: false, night: night == Some(true), eye, target, fov, cars: &cars, sprites: &sprites, hidden: None, mirror }, dt);
+            let props = play.props();
+            knocks(&mut app.audio, &mut play.seen, eye, &mut silence, dt);
+            app.renderer.draw(&Scene { garage: false, night: night == Some(true), eye, target, fov, cars: &cars, props: &props, sprites: &sprites, hidden: None, mirror }, dt);
             let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
             if frozen {
                 app.audio.update(&[], &Listener { me, ear: eye, right, speed: 0.0, gravel: 0.0 }, dt);
@@ -479,7 +307,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
         }
 
         let (ui, k) = (&app.ui, Ui::scale());
-        let mine_now = &replays[me];
+        let mine_now = play.mine();
         let reading = hud::Reading {
             speed: mine_now.speed,
             rpm: mine_now.rpm,
@@ -494,7 +322,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             lights,
         };
         if app.prefs.mirror && mine.is_some() {
-            hud::mirror(&app.renderer.mirror());
+            hud::mirror(app.renderer.mirror());
         }
         hud::dashboard(ui, &app.prefs, &reading);
         hud::minimap(track::current(), &cars, mine);
@@ -514,7 +342,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
                 ui.text(&ui.medium, line, (26.0, 160.0 + 26.0 * i as f32), 20.0, 0.0, WHITE);
             }
         }
-        if get_time() - last_packet > 1.5 {
+        if play.silence() > 1.5 {
             let text = format!("Pas de réponse de {host} : vérifie l'IP et le pare-feu de l'hôte (UDP {})", net::PORT);
             ui.text(&ui.medium, &text, (26.0, 220.0), 24.0, 0.0, Color::new(1.0, 0.4, 0.35, 1.0));
         }
@@ -529,27 +357,18 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             pause = Some(menu::PauseMenu::new());
         }
         frozen = pause.is_some() && alone;
-        net::HOST_PAUSE.store(frozen, std::sync::atomic::Ordering::Relaxed);
         #[cfg(debug_assertions)]
         dev::shot();
         next_frame().await
     }
-    net::HOST_PAUSE.store(false, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
-fn window() -> Conf {
-    Conf {
-        window_title: "MiniBeam".into(),
-        window_width: 1280,
-        window_height: 720,
-        sample_count: 4,
-        ..Default::default()
-    }
+fn main() {
+    engine::run("MiniBeam", game);
 }
 
-#[macroquad::main(window)]
-async fn main() {
+async fn game() {
     let ui = Ui::new();
     // Deux images : la première peut être affichée avant que la fenêtre ait sa taille.
     for _ in 0..2 {
@@ -602,51 +421,5 @@ mod tests {
             c.settle(0.016);
         }
         assert!(c.orbit(eye, target).distance(eye) < 0.02 && !c.returning);
-    }
-
-    /// Boîte complète, débrayé : le régime descend gaz relâchés jusqu'au ralenti, et monte si l'on accélère.
-    #[test]
-    fn engine_speed_follows_the_throttle_while_the_clutch_is_down() {
-        let mut r = Replay { rpm: 6000.0, speed: 16.0, clutch: true, ..Default::default() };
-        for _ in 0..30 {
-            r.rev(false, 0, 0.0, 0.0, 1.0 / 60.0);
-        }
-        assert!((4_400.0..4_800.0).contains(&r.rpm)); // une demi-seconde
-        r.throttle = true;
-        for _ in 0..6 {
-            r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
-        }
-        assert!(r.rpm > 5_000.0);
-        r.throttle = false;
-        for _ in 0..180 {
-            r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
-        }
-        assert!((r.rpm - IDLE).abs() < 30.0);
-        r.clutch = false;
-        for _ in 0..60 {
-            r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
-        }
-        assert!((r.rpm - drivetrain(0, 16.0, 2).1).abs() < 60.0); // embrayé : régime des roues
-    }
-
-    /// Passage de rapport : le régime descend lentement embrayage ouvert, puis rejoint celui des roues.
-    #[test]
-    fn engine_speed_falls_gently_during_a_shift() {
-        let mut r = Replay { rpm: 7000.0, speed: 16.0, ..Default::default() };
-        for _ in 0..27 {
-            r.rev(true, 0, 0.0, 0.0, 1.0 / 60.0);
-        }
-        println!("régime après 0,45 s d'embrayage : {:.0}", r.rpm);
-        assert!((5_400.0..6_200.0).contains(&r.rpm));
-        for _ in 0..40 {
-            r.rev(false, 1, 0.0, 0.0, 1.0 / 60.0);
-        }
-        assert!((r.rpm - drivetrain(0, 16.0, 2).1).abs() < 60.0);
-        // Au point mort, l'accélérateur fait monter le moteur sans bouger la voiture.
-        r.throttle = true;
-        for _ in 0..90 {
-            r.rev(false, NEUTRAL - 1, 0.0, 0.0, 1.0 / 60.0);
-        }
-        assert!(r.rpm > 6_500.0);
     }
 }

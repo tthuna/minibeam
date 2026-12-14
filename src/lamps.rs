@@ -2,7 +2,7 @@
 
 use crate::physics::SPECS;
 use crate::render::{Vertex, CAR_TEXTURE};
-use macroquad::math::{vec2, vec3, Vec2, Vec3};
+use glam::{vec2, vec3, Vec2, Vec3};
 
 /// Hauteur du plancher physique au-dessus du sol, longueur, hauteur et largeur des vues dépliées (build_cars.py).
 const RIDE: f32 = 0.352;
@@ -141,11 +141,12 @@ impl Shape {
         for side in [1.0, -1.0] {
             let base = self.vertices.len() as u32;
             for (p, n) in corners.into_iter().zip(normals) {
-                let [nx, ny, nz] = [n.x * side, n.y, n.z].map(|c| (c * 127.0 + 128.0) as u8);
+                let mut normal = crate::render::normal(vec3(n.x * side, n.y, n.z));
+                normal[3] = moves as u16 * 257;
                 let [r, g, b] = color.map(|c| (c * 255.0) as u8);
                 let pos = vec3(p.x * side, p.y, p.z);
                 let uv = if mat == BODY { top_uv(pos.x, pos.z) } else { Vec2::ZERO };
-                self.vertices.push(Vertex { pos, uv, normal: [nx, ny, nz, moves as u8], color: [r, g, b, mat] });
+                self.vertices.push(Vertex { pos, uv, normal, color: [r, g, b, mat] });
             }
             self.indices.extend([0, 1, 2, 0, 2, 3].map(|k| base + k));
         }

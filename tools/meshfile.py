@@ -39,7 +39,8 @@ class Mesh:
         base = first = 0
         for tex, tris in sorted(self.groups.items()):
             v = np.asarray(tris, np.float32).reshape(-1, 12)
-            u, inv = np.unique(np.round(v, 4), axis=0, return_inverse=True)
+            # Positions au centième de millimètre : plus grossières, elles font onduler les reflets
+            u, inv = np.unique(np.round(v, 5), axis=0, return_inverse=True)
             verts.append(u)
             index.append(inv.reshape(-1).astype(np.uint32) + base)
             groups.append((tex, first, len(v)))

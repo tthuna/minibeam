@@ -296,24 +296,22 @@ def wheel(kind):
                    (R - .007, -W * .38), (R - .007, -W * .33), (R, -W * .31), (R, -W * .03), (R - .007, -W * .01), (R - .007, W * .04), (R, W * .06),
                    (R, W * .33), (R - .007, W * .35), (R - .007, W * .40), (R, W * .42), (R, W * .72), (R - .014, W * .88),
                    (R - .045, W), (rim + .012, W * .98), (rim - .004, W * .85)], c0, "x", RUBBER, (.045, .045, .048), 72, 40)
-    paint = {"or": (.72, .50, .16), "argent": (.66, .68, .71), "blanc": (.90, .90, .90), "gtr": (.64, .65, .67)}[kind]
+    paint = {"or": (.72, .50, .16), "argent": (.66, .68, .71), "blanc": (.90, .90, .90), "gtr": (.64, .65, .67), "noir": (.060, .062, .066)}[kind]
     lathe("jante", [(rim, W * .88), (rim - .006, W * .93), (rim - .016, W * .88), (rim - .022, W * .45), (rim - .03, -W * .2), (rim - .02, -W * .85), (rim, -W * .88)],
           c0, "x", METAL, paint, 72, 45)
     lathe("disque", [(.06, W * .02), (.155, W * .02), (.155, -W * .18), (.06, -W * .18)], c0, "x", METAL, (.50, .50, .52), 48)
     lathe("fond", [(0, -W * .55), (rim - .01, -W * .55)], c0, "x", PLASTIC, (.02, .02, .022), 40)
     lathe("moyeu", [(0, W * .62), (.030, W * .60), (.036, W * .50), (.062, W * .46), (.070, W * .30), (.070, -W * .2)], c0, "x", METAL, paint, 40, 35)
-    n = {"or": 5, "argent": 10, "blanc": 7, "gtr": 5}[kind]
+    n = {"or": 5, "argent": 10, "blanc": 7, "gtr": 5, "noir": 8}[kind]
     for i in range(n):
         a = i * math.tau / n
         verts, faces = [], []
-        wide0, wide1 = {"or": (.036, .030), "argent": (.016, .013), "blanc": (.026, .020), "gtr": (.036, .034)}[kind]
+        wide0, wide1 = {"or": (.036, .030), "argent": (.016, .013), "blanc": (.026, .020), "gtr": (.036, .034), "noir": (.011, .008)}[kind]
         prof = []
         for t in np.linspace(0, 1, 7):  # branche du moyeu au rebord
             r = .050 + (rim - .016 - .050) * t
             w = wide0 + (wide1 - wide0) * math.sin(t * math.pi) if kind == "or" else wide0 + (wide1 - wide0) * t
-            w += .014 * smooth(.8, 1, t)
-            if kind == "gtr":  # branche pincée au milieu, évasée au rebord
-                w = .029 + .030 * (t - .42) ** 2 + .022 * smooth(.72, 1, t)
+            w += .014 * smooth(.8, 1, t) * (kind != "noir")
             if kind == "gtr":  # branche pincée au milieu, évasée au rebord
                 w = .022 + .040 * (t - .45) ** 2 + .020 * smooth(.74, 1, t)
             prof.append((r, w, W * (.46 + .34 * t ** 1.6)))
@@ -330,6 +328,10 @@ def wheel(kind):
         shade(ob, 30)
     if kind == "gtr":
         lathe("cache_moyeu", [(0, W * .635), (.020, W * .63), (.023, W * .60)], c0, "x", PLASTIC, DARK, 30)
+    if kind == "noir":  # moyeu large, gorge du rebord et cabochon doré
+        lathe("voile", [(.030, W * .50), (.098, W * .46), (.106, W * .38), (.106, 0)], c0, "x", METAL, (.10, .10, .105), 48, 35)
+        lathe("gorge", [(rim - .014, W * .86), (rim - .030, W * .70), (rim - .034, W * .30)], c0, "x", METAL, (.13, .13, .135), 72, 45)
+        lathe("cabochon", [(0, W * .86), (.012, W * .84), (.018, W * .78), (.020, W * .60), (.020, W * .45)], c0, "x", CHROME, (.80, .56, .14), 30)
     for i in range(5):
         a = (i + .5) * math.tau / 5
         lathe("ecrou", [(0, W * .52), (.007, W * .52), (.008, W * .40)], (0, RIDE + .050 * math.cos(a), .050 * math.sin(a)), "x", CHROME, (.35, .35, .37), 8)
@@ -462,7 +464,7 @@ for name, spec in (load(cars) if cars or not only else {}).items():
     if folder:
         preview(name, folder)
     bpy.ops.wm.save_as_mainfile(filepath=str(HERE / f"data/{name}.blend"))
-for kind in [a[6:] for a in only if a.startswith("jante_")] if only else ("or", "argent", "blanc", "gtr"):
+for kind in [a[6:] for a in only if a.startswith("jante_")] if only else ("or", "argent", "blanc", "gtr", "noir"):
     reset()
     wheel(kind)
     export(f"jante_{kind}")

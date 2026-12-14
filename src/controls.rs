@@ -1,10 +1,10 @@
 //! Touches configurables et choix de la boîte de vitesses.
 
 use crate::physics::{BRAKE, HANDBRAKE, LEFT, RESET, RIGHT, THROTTLE};
-use macroquad::prelude::{is_key_down, is_key_pressed, KeyCode};
+use crate::engine::{is_key_down, is_key_pressed, KeyCode};
 
 /// Nom de chaque action et touche par défaut.
-/// miniquad lit la position physique : W/A/Q sont les touches Z/Q/A d'un clavier AZERTY.
+/// Les touches sont lues par leur position : W/A/Q sont les touches Z/Q/A d'un clavier AZERTY.
 pub const ACTIONS: [(&str, KeyCode); 12] = [
     ("Accélérer", KeyCode::W),
     ("Freiner / reculer", KeyCode::S),

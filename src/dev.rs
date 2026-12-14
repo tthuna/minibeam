@@ -1,7 +1,8 @@
 //! Captures automatiques pour vérifier le rendu (versions de débogage seulement).
 //! MINIBEAM_SHOT=fichier.png  MINIBEAM_FRAMES=120  MINIBEAM_KEYS=1  MINIBEAM_PAGE=garage
 
-use macroquad::prelude::*;
+// Moteur du programme qui inclut ce fichier : engine pour le jeu, macroquad pour le lanceur.
+use super::*;
 use std::env::var;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -48,9 +49,6 @@ pub fn shot() {
     static FRAME: AtomicU32 = AtomicU32::new(0);
     let Ok(path) = var("MINIBEAM_SHOT") else { return };
     if FRAME.fetch_add(1, Ordering::Relaxed) == number("MINIBEAM_FRAMES").unwrap_or(120) {
-        unsafe { get_internal_gl().flush() };
-        get_screen_data().export_png(&path);
-        println!("{path} : {} images/s", get_fps());
-        std::process::exit(0);
+        capture(&path);
     }
 }

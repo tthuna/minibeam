@@ -2,8 +2,9 @@
 //! (ressorts amortis) qui se déforment définitivement au-delà d'un seuil de force.
 //! Repère : y vers le haut, la voiture avance vers +z, +x est à sa GAUCHE.
 
+use crate::props::{Body, Props};
 use crate::track::{Surface, Track};
-use macroquad::math::{vec3, Mat3, Quat, Vec3};
+use glam::{vec3, Mat3, Quat, Vec3};
 
 pub const TICK: f32 = 1.0 / 60.0;
 const SUBSTEPS: usize = 33;
@@ -57,6 +58,12 @@ impl Obb {
     pub fn new(center: Vec3, size: Vec3, rot: Mat3) -> Self {
         let wall = size.z > size.x * 3.0;
         Obb { center, axes: [rot.x_axis, rot.y_axis, rot.z_axis], half: (size * 0.5).to_array(), wall }
+    }
+
+    /// Distance d'un point à la boîte, nulle à l'intérieur.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let d = p - self.center;
+        Vec3::from_array(std::array::from_fn(|i| (d.dot(self.axes[i]).abs() - self.half[i]).max(0.0))).length()
     }
 
     /// Si `p` est dans la boîte : normale de la face la plus proche et profondeur.
@@ -244,6 +251,8 @@ const LEVER_LONG: f32 = 0.6;
 const SWING_TIME: f32 = 0.9;
 /// Freinage minimal d'un pneu pendant ce balancement : le reste lui sert à tourner.
 const SWING_BRAKE: f32 = 0.15;
+/// Distance du milieu de la roue à l'axe autour duquel elle braque, vers l'extérieur, en mètres.
+const PIVOT: f32 = 0.045;
 /// Part du pneu que l'antipatinage laisse au moteur en plein virage, et pendant un drift au frein à main.
 const TCS_ROOM: (f32, f32) = (0.4, 0.6);
 
@@ -335,13 +344,37 @@ struct Beam {
     yield_force: f32,
 }
 
+/// Voiture d'un autre joueur : elle suit ce qu'il envoie, et cède un peu quand on la heurte.
+#[derive(Clone, Copy, Default)]
+struct Ghost {
+    /// Vitesse et décalage dus aux chocs subis ici, le temps que l'autre joueur les confirme.
+    give: Vec3,
+    offset: Vec3,
+    /// Élan reçu pendant le tick, et points de contact pondérés par leur force.
+    impulse: Vec3,
+    at: Vec3,
+    weight: f32,
+}
+
+/// Choc donné à la voiture d'un autre joueur pendant un tick.
+#[derive(Clone, Copy, Debug)]
+pub struct Blow {
+    pub slot: usize,
+    /// Élan transmis, en N·s, et point touché par rapport au centre de la voiture.
+    pub impulse: Vec3,
+    pub at: Vec3,
+}
+
 pub struct Car {
+    ghost: Option<Ghost>,
     /// Repère local de la voiture, en mètres entiers : loin du centre du monde, les positions absolues
     /// n'ont plus assez de décimales pour la simulation. `pos` et `wheels` en partent.
     base: Vec3,
     pos: [Vec3; NODES],
     vel: [Vec3; NODES],
     force: [Vec3; NODES],
+    /// Poussée des objets renversés, constante pendant un tick.
+    push: [Vec3; NODES],
     mass: [f32; NODES],
     beams: Vec<Beam>,
     wheels: [Vec3; 4],
@@ -385,6 +418,10 @@ pub struct Car {
     /// Roues à la limite d'adhérence : bits 0 à 3 au freinage, 4 à 7 à l'accélération.
     pub limits: u8,
 }
+
+const GHOST_MASS: f32 = 1250.0;
+/// Temps que met une voiture heurtée à rejoindre la place annoncée par son joueur, en secondes.
+const GHOST_EASE: f32 = 0.25;
 
 /// Choix du garage : indices dans SPECS, PAINTS et WHEELS de l'affichage.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -449,10 +486,12 @@ impl Car {
         let base = home(origin);
         let origin = origin - base;
         Car {
+            ghost: None,
             base,
             pos: local.map(|p| origin + rot * p),
             vel: [Vec3::ZERO; NODES],
             force: [Vec3::ZERO; NODES],
+            push: [Vec3::ZERO; NODES],
             mass,
             beams,
             wheels: [origin; 4],
@@ -510,6 +549,61 @@ impl Car {
     fn velocity(&self) -> Vec3 {
         let total: f32 = self.mass.iter().sum();
         self.vel.iter().zip(&self.mass).map(|(v, m)| *v * *m).sum::<Vec3>() / total
+    }
+
+    /// Double rigide de la voiture pour Rapier, en repère monde.
+    pub fn body(&self) -> Body {
+        let total: f32 = self.mass.iter().sum();
+        let center = self.pos.iter().zip(&self.mass).map(|(p, m)| *p * *m).sum::<Vec3>() / total;
+        let velocity = self.velocity();
+        // Rotation d'ensemble : moment cinétique rapporté au tenseur d'inertie
+        let (mut moment, mut inertia) = (Vec3::ZERO, Mat3::ZERO);
+        for i in 0..NODES {
+            let (r, m) = (self.pos[i] - center, self.mass[i]);
+            moment += r.cross(self.vel[i] - velocity) * m;
+            inertia += (Mat3::IDENTITY * r.length_squared() - Mat3::from_cols(r * r.x, r * r.y, r * r.z)) * m;
+        }
+        let cells = std::array::from_fn(|c| {
+            let cell = self.cell(c);
+            Obb { center: cell.center + self.base, ..cell }
+        });
+        let [x, y, z] = cells[2].axes;
+        let wheels = self.wheels.map(|w| w + self.base);
+        Body { center: center + self.base, axes: Mat3::from_cols(x, y, z), velocity, spin: inertia.inverse() * moment, cells, wheels }
+    }
+
+    /// Reçoit une impulsion (en N·s) près d'un point du monde ; elle agit pendant le prochain tick.
+    pub fn shove(&mut self, impulse: Vec3, at: Vec3) {
+        // Répartie sur les nœuds voisins : un gros choc plie la tôle à cet endroit
+        let at = at - self.base;
+        let share: [f32; NODES] = std::array::from_fn(|i| self.mass[i] / (self.pos[i].distance_squared(at) + 0.15).powi(2));
+        let total: f32 = share.iter().sum();
+        self.push.iter_mut().zip(share).for_each(|(p, s)| *p += impulse * (s / total / TICK));
+    }
+
+    /// Voiture d'un autre joueur, calculée chez lui.
+    pub fn is_ghost(&self) -> bool {
+        self.ghost.is_some()
+    }
+
+    /// Avance d'un pas une voiture calculée ailleurs : elle file tout droit, et un choc la pousse d'un bloc.
+    fn drift(&mut self) {
+        let Some(g) = &mut self.ghost else { return };
+        let total: Vec3 = self.force.iter().copied().sum();
+        for (f, p) in self.force.iter_mut().zip(&self.pos) {
+            let weight = f.length();
+            g.at += *p * weight;
+            g.weight += weight;
+            *f = Vec3::ZERO;
+        }
+        g.impulse += total * DT;
+        let kick = total * vec3(1.0, 0.2, 1.0) * (DT / GHOST_MASS);
+        g.give += kick;
+        g.offset += g.give * DT;
+        for (p, v) in self.pos.iter_mut().zip(&mut self.vel) {
+            *v += kick;
+            *p += *v * DT;
+        }
     }
 
     fn cell(&self, c: usize) -> Obb {
@@ -742,8 +836,10 @@ impl Car {
             }
             let reach = SUSPENSION_REST + WHEEL_RADIUS;
             let (dist, normal) = hit.filter(|h| h.0 < reach).unwrap_or((reach, Vec3::Y));
-            let outward = up.cross(fwd) * if side == 2 { -0.12 } else { 0.12 };
-            self.wheels[i] = origin - up * (dist - WHEEL_RADIUS) + outward;
+            // Le pivot est fixé à la caisse, juste derrière le moyeu : la roue braque sur place, sans se promener
+            let (still, turned) = (up.cross(wheel_frame(&self.pos, i, 0.0).0), up.cross(fwd));
+            let inward = (still * (0.12 - PIVOT) + turned * PIVOT) * if side == 2 { -1.0 } else { 1.0 };
+            self.wheels[i] = origin - up * (dist - WHEEL_RADIUS) + inward;
             let compression = reach - dist;
             self.travel[i] = compression.max(0.0);
             self.loads[i] = 0.0;
@@ -840,7 +936,7 @@ impl Car {
     fn integrate(&mut self, track: &Track, near: &[Obb]) {
         for i in 0..NODES {
             let drag = self.vel[i] * self.vel[i].length() * (0.42 / NODES as f32);
-            let accel = (self.force[i] - drag) / self.mass[i] - Vec3::Y * GRAVITY;
+            let accel = (self.force[i] + self.push[i] - drag) / self.mass[i] - Vec3::Y * GRAVITY;
             self.vel[i] += accel * DT;
             self.pos[i] += self.vel[i] * DT;
             self.force[i] = Vec3::ZERO;
@@ -915,9 +1011,33 @@ fn collide(a: &mut Car, b: &mut Car) {
 pub struct Sim {
     pub track: &'static Track,
     pub cars: Vec<Option<Car>>,
+    pub props: Props,
+    /// Chocs donnés aux autres joueurs pendant le dernier tick.
+    pub blows: Vec<Blow>,
 }
 
 impl Sim {
+    pub fn new(track: &'static Track, slots: usize) -> Self {
+        Sim { track, cars: (0..slots).map(|_| None).collect(), props: Props::new(track), blows: vec![] }
+    }
+
+    /// Place la voiture d'un autre joueur, avec la vitesse de chacun de ses nœuds.
+    pub fn follow(&mut self, slot: usize, look: Look, points: &[Vec3; POINTS], velocity: &[Vec3; NODES]) {
+        let known = self.cars[slot].take().filter(|c| c.is_ghost() && c.look == look);
+        let mut car = known.unwrap_or_else(|| Car { ghost: Some(Ghost::default()), ..Car::new(points[0], 0.0, look) });
+        let Ghost { give, offset, .. } = car.ghost.unwrap_or_default();
+        car.base = home(points[0]);
+        car.pos = std::array::from_fn(|i| points[i] + offset - car.base);
+        car.wheels = std::array::from_fn(|i| points[NODES + i] + offset - car.base);
+        car.vel = velocity.map(|v| v + give);
+        self.cars[slot] = Some(car);
+    }
+
+    /// Décalage dû aux chocs donnés ici à la voiture d'un autre joueur.
+    pub fn nudge(&self, slot: usize) -> Vec3 {
+        self.cars[slot].as_ref().and_then(|c| c.ghost).map_or(Vec3::ZERO, |g| g.offset)
+    }
+
     /// Pose une voiture neuve ; la remonte tant qu'elle chevauche un obstacle.
     fn spawn(&mut self, slot: usize, mut origin: Vec3, yaw: f32, look: Look) {
         self.cars[slot] = None;
@@ -936,6 +1056,11 @@ impl Sim {
             origin.y += 0.5;
         };
         self.cars[slot] = Some(car);
+    }
+
+    #[cfg(test)]
+    pub fn drop_at(&mut self, slot: usize, p: Vec3, ahead: Vec3) {
+        self.spawn(slot, p.with_y(self.track.ground(p.x, p.z).0 + 0.5), ahead.x.atan2(ahead.z), Look::default());
     }
 
     pub fn spawn_at_start(&mut self, slot: usize, look: Look) {
@@ -959,31 +1084,48 @@ impl Sim {
 
     pub fn tick(&mut self) {
         let track = self.track;
-        self.cars.iter_mut().flatten().for_each(Car::rebase);
-        let around: Vec<Vec<Obb>> = self.cars.iter().map(|c| c.as_ref().map_or(vec![], |c| c.around(track))).collect();
+        self.cars.iter_mut().flatten().filter(|c| !c.is_ghost()).for_each(Car::rebase);
+        let around: Vec<Vec<Obb>> = self.cars.iter().map(|c| c.as_ref().filter(|c| !c.is_ghost()).map_or(vec![], |c| c.around(track))).collect();
         for _ in 0..SUBSTEPS {
             for i in 0..self.cars.len() {
                 let (left, right) = self.cars.split_at_mut(i);
                 let Some(a) = &mut right[0] else { continue };
-                a.beam_forces();
-                a.wheel_forces(track, &around[i]);
+                if !a.is_ghost() {
+                    a.beam_forces();
+                    a.wheel_forces(track, &around[i]);
+                }
                 for b in left.iter_mut().flatten() {
-                    if (a.pos[0] + a.base - b.base).distance_squared(b.pos[0]) < 100.0 {
+                    if !(a.is_ghost() && b.is_ghost()) && (a.pos[0] + a.base - b.base).distance_squared(b.pos[0]) < 100.0 {
                         collide(a, b);
                         collide(b, a);
                     }
                 }
             }
             for (car, near) in self.cars.iter_mut().zip(&around) {
-                if let Some(car) = car {
-                    car.integrate(track, near);
+                match car {
+                    Some(car) if car.is_ghost() => car.drift(),
+                    Some(car) => car.integrate(track, near),
+                    None => {}
                 }
             }
         }
+        self.cars.iter_mut().flatten().for_each(|c| c.push = [Vec3::ZERO; NODES]);
+        self.blows.clear();
+        for (slot, car) in self.cars.iter_mut().enumerate() {
+            let Some(car) = car else { continue };
+            let middle = center(&car.pos);
+            let Some(g) = &mut car.ghost else { continue };
+            if g.weight > 0.0 && g.impulse.is_finite() {
+                self.blows.push(Blow { slot, impulse: g.impulse, at: g.at / g.weight - middle });
+            }
+            let keep = (-TICK / GHOST_EASE).exp();
+            *g = Ghost { give: g.give * keep, offset: g.offset * keep, ..Default::default() };
+        }
+        self.props.step(&mut self.cars);
         let (hx, hz) = track.half();
         for i in 0..self.cars.len() {
             // Un NaN échoue aussi à la comparaison et déclenche la réapparition.
-            let lost = |c: &&Car| !c.pos.iter().map(|p| *p + c.base).all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 2000.0);
+            let lost = |c: &&Car| !c.is_ghost() && !c.pos.iter().map(|p| *p + c.base).all(|p| p.x.abs() < hx && p.z.abs() < hz && p.y.abs() < 2000.0);
             if let Some(look) = self.cars[i].as_ref().filter(lost).map(|c| c.look) {
                 self.spawn_at_start(i, look);
             }
@@ -997,7 +1139,7 @@ mod tests {
     use crate::track::{TOUGE, TRACK};
 
     fn sim(world: Vec<Obb>, n: usize) -> Sim {
-        let mut s = Sim { track: Track::flat(world), cars: (0..n).map(|_| None).collect() };
+        let mut s = Sim::new(Track::flat(world), n);
         for i in 0..n {
             s.spawn(i, vec3(0.0, 0.5, i as f32 * 20.0), 0.0, Look::default());
         }
@@ -1035,6 +1177,32 @@ mod tests {
         let v = car(&mut s, 0).velocity();
         println!("frein puis recule: {v}");
         assert!(v.z < -5.0);
+    }
+
+    #[test]
+    fn wheels_pivot_on_the_spot_when_steered() {
+        let mut s = sim(vec![], 1);
+        run(&mut s, 2.0);
+        // Moyeu visible : 6,5 cm vers l'extérieur depuis le milieu de la roue
+        let hubs = |c: &Car| -> [Vec3; 4] {
+            std::array::from_fn(|i| {
+                let (fwd, up) = wheel_frame(&c.pos, i, c.steer);
+                c.wheels[i] - center(&c.pos) + up.cross(fwd) * if i % 2 == 1 { 0.065 } else { -0.065 }
+            })
+        };
+        let straight = hubs(car(&mut s, 0));
+        for keys in [LEFT, RIGHT] {
+            car(&mut s, 0).keys = keys;
+            run(&mut s, 1.0);
+            assert!(car(&mut s, 0).steer.abs() > 0.5);
+            let far = hubs(car(&mut s, 0)).iter().zip(straight).map(|(a, b)| a.distance(b)).fold(0.0, f32::max);
+            println!("moyeu déplacé de {:.1} mm", far * 1000.0);
+            assert!(far < 0.015);
+            // Le moyeu visible est bien du côté extérieur
+            let c = car(&mut s, 0);
+            let (hub, axle) = (hubs(c)[3] + center(&c.pos), (c.wheels[3] + c.wheels[2]) * 0.5);
+            assert!(hub.distance(axle) > c.wheels[3].distance(axle) + 0.04);
+        }
     }
 
     #[test]
@@ -1145,7 +1313,7 @@ mod tests {
     #[test]
     fn every_car_launches_cleanly_on_magny_cours() {
         for model in 0..SPECS.len() as u8 {
-            let mut s = Sim { track: &TRACK, cars: vec![None] };
+            let mut s = Sim::new(&TRACK, 1);
             s.spawn_at_start(0, Look { model, ..Default::default() });
             run(&mut s, 2.0);
             car(&mut s, 0).keys = THROTTLE;
@@ -1182,7 +1350,7 @@ mod tests {
     /// Loin du centre du monde, une voiture arrêtée ne tremble pas et ne se déforme pas.
     #[test]
     fn a_car_rests_quietly_far_from_the_origin() {
-        let mut s = Sim { track: &crate::track::AUTOBAHN, cars: vec![None] };
+        let mut s = Sim::new(&crate::track::AUTOBAHN, 1);
         let p = s.track.line[400];
         assert!(p.z.abs() > 2500.0, "{p}");
         s.spawn(0, p + Vec3::Y * 0.5, 0.0, Look::default());
@@ -1209,7 +1377,7 @@ mod tests {
         // Allure en virage, en m/s² : la Nordschleife est étroite, on y coupe moins.
         let pace = if track.half().0 > 3000.0 { 3.4 } else { 5.0 };
         let line: Vec<Vec3> = line.iter().map(|p| p.with_y(0.0)).collect();
-        let mut s = Sim { track, cars: vec![None] };
+        let mut s = Sim::new(track, 1);
         s.spawn_at_start(0, Look::default());
         car(&mut s, 0).realistic = realistic;
         let nearest = |p: Vec3| {
@@ -1247,7 +1415,7 @@ mod tests {
     #[test]
     fn autopilot_descends_the_mountain_pass() {
         let line = &TOUGE.line;
-        let mut s = Sim { track: &TOUGE, cars: vec![None] };
+        let mut s = Sim::new(&TOUGE, 1);
         s.spawn_at_start(0, Look::default());
         let at = |i: usize| line[i.min(line.len() - 1)].with_y(0.0);
         let (mut i, mut off, mut ticks) = (20, 0, 0);
@@ -1279,7 +1447,7 @@ mod tests {
 
     #[test]
     fn repairing_below_the_pass_brings_the_car_back_on_the_road() {
-        let mut s = Sim { track: &TOUGE, cars: vec![None] };
+        let mut s = Sim::new(&TOUGE, 1);
         let (p, q) = (TOUGE.line[1000], TOUGE.line[1010]);
         let out = (q - p).cross(Vec3::Y).normalize() * 18.0;
         s.spawn(0, vec3(p.x + out.x, TOUGE.ground(p.x + out.x, p.z + out.z).0 + 1.0, p.z + out.z), 0.0, Look::default());
