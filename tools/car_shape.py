@@ -34,17 +34,43 @@ class Shell:
     nose, tail : z de la tôle dans l'axe selon la hauteur, valables dans les bornes `clip`.
     plan(x, front) : recul du bout en s'éloignant de l'axe ; reach : z où commencent le relief puis l'arrondi, devant et derrière."""
 
-    def __init__(self, keel, creases, counts, nose, tail, clip, plan, reach, arch=.372):
+    def __init__(self, keel, creases, counts, nose, tail, clip, plan, reach, arch=.372, corners=None):
+        """corners : ((rayon, demi-largeur) devant, idem derrière) pour arrondir les coins, la caisse se resserrant sans
+        que ses points se tassent ; plan ne donne alors que le galbe de la face. Le rayon peut dépendre de la hauteur."""
         self.keel, self.creases, self.counts, self.clip, self.plan, self.reach, self.arch = keel, creases, counts, clip, plan, reach, arch
+        self.corners = corners
         self.net = pchip([-z for z, _ in keel], [p for _, p in keel])
         self.nose, self.tail = (pchip(*zip(*k)) for k in (nose, tail))
         self.z1, self.z0 = keel[0][0], keel[-1][0]
 
+    # Coin en super-ellipse : sa courbure part de zéro, sans marche dans les reflets
+    POWER = 2.6
+
+    def corner(self, front, y):
+        r, w = self.corners[0 if front else 1]
+        return (r(y) if callable(r) else r), w
+
+    def drop(self, x, front, y=.5):
+        """Recul du coin arrondi à la distance x de l'axe."""
+        if not self.corners:
+            return 0.0
+        r, w = self.corner(front, y)
+        d = min(max(abs(x) - (w - r), 0), r) / r
+        return r * (1 - (1 - d ** self.POWER) ** (1 / self.POWER))
+
+    def narrow(self, z, y):
+        """Rétrécissement d'un point de section près d'un bout, pour l'arrondi du coin."""
+        if not self.corners:
+            return 1.0
+        (r, w), end = (self.corner(True, y), self.z1) if z > 0 else (self.corner(False, y), self.z0)
+        d = min(max(r - abs(end - z), 0), r) / r
+        return (w - r + r * (1 - d ** self.POWER) ** (1 / self.POWER)) / w
+
     def front_z(self, x, y):
-        return float(self.nose(np.clip(y, *self.clip[0]))) - self.plan(x, True)
+        return float(self.nose(np.clip(y, *self.clip[0]))) - self.plan(x, True) - self.drop(x, True, y)
 
     def rear_z(self, x, y):
-        return float(self.tail(np.clip(y, *self.clip[1]))) + self.plan(x, False)
+        return float(self.tail(np.clip(y, *self.clip[1]))) + self.plan(x, False) + self.drop(x, False, y)
 
     def bend(self, b, x, y, z):
         """Place un point de section sur la vraie forme du nez et de la poupe."""
@@ -56,14 +82,15 @@ class Shell:
     def section(self, z):
         """Demi-section lissée entre les arêtes vives, en partant de l'axe du plancher."""
         p = self.net(-z)
-        out = [(x, p[0][1]) for x in np.linspace(0, p[0][0], 14)[:-1]]
+        # Points resserrés vers le bord : les coins arrondis du nez et de la poupe se jouent sur quelques centimètres
+        out = [(x, p[0][1]) for x in p[0][0] * np.sin(np.linspace(0, np.pi / 2, 14))[:-1]]
         cuts = [0, *self.creases, len(p) - 1]
         for a, b_ in zip(cuts, cuts[1:]):
             q = p[a:b_ + 1]
             t = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
             f = pchip(t, q)
             if b_ == len(p) - 1:  # capot et malle : bombé régulier jusqu'à l'axe
-                for k in np.linspace(1, 0, 14):
+                for k in np.sin(np.linspace(np.pi / 2, 0, 14)):
                     out.append((q[0][0] * k, q[1][1] + (q[0][1] - q[1][1]) * k ** 2.2))
                 continue
             for i in range(b_ - a):
@@ -74,7 +101,7 @@ class Shell:
     def body(self, b):
         """Caisse : sections tendues entre les arêtes, bouts fermés par un carreau de Coons."""
         zs = np.r_[np.linspace(self.z0, -1.75, 26), np.linspace(-1.75, 1.75, 100)[1:-1], np.linspace(1.75, self.z1, 26)]
-        halves = [self.section(z) for z in zs]
+        halves = [np.array([(x * self.narrow(z, y), y) for x, y in self.section(z)]) for z in zs]
         n = len(halves[0])
         verts, faces = [], []
         put = lambda x, y, z: verts.append((x, y - b.RIDE, self.bend(b, x, y, z)))
@@ -89,7 +116,7 @@ class Shell:
         for z, h in ((zs[0], halves[0]), (zs[-1], halves[-1])):
             low, side, high = h[:14], h[13:n - 13], h[n - 14:][::-1]
             low, high = (np.r_[[(-x, y) for x, y in e[:0:-1]], e] for e in (low, high))
-            u = np.linspace(0, 1, len(low))[:, None, None]
+            u = ((low[:, 0] - low[0, 0]) / (low[-1, 0] - low[0, 0]))[:, None, None]
             v = ((side[:, 1] - side[0, 1]) / (side[-1, 1] - side[0, 1]))[None, :, None]
             left = np.c_[-side[:, 0], side[:, 1]]
             grid = (1 - v) * low[:, None] + v * high[:, None] + (1 - u) * left[None] + u * side[None]

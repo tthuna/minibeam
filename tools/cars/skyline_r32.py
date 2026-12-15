@@ -45,14 +45,16 @@ AXE_LU = [(0, 1.291, -1.010), (0, 1.232, -1.170), (0, 1.160, -1.325), (0, 1.070,
 PIED = ((-.428, 1.283), (-.539, .912)), ((-.494, 1.283), (-.612, .912))  # montant central noir : bord avant et arrière, (z, y) en haut et en bas
 
 
-def plan(x, w, front):
-    """Recul de la tôle du nez ou de la poupe en s'éloignant de l'axe."""
-    q = min(abs(x) / w, 1) ** 8
-    return (.33 * x * x + .165 * (1 - (1 - q) ** .5)) if front else (.10 * x * x + .20 * (1 - (1 - q) ** .5))
+def plan(x, front):
+    """Galbe de la face avant ou arrière en plan ; les coins sont des quarts de cercle (voir corners)."""
+    return .33 * x * x if front else .10 * x * x
 
 
-SHELL = Shell(KEEL, CREASES, (6, 5, 5, 9, 8, 16, 9, 12, 8, 14), NOSE, TAIL, ((.10, .745), (.30, .945)),
-              lambda x, front: plan(x, .826 if front else .822, front), ((1.82, 1.38), (-1.98, -1.45)))
+# Rayon des coins selon la hauteur : large au pare-chocs, serré à l'arête d'épaule, comme sur la vidéo
+CORNERS = ((lambda y: float(np.interp(y, [.30, .55, .68, .80], [.21, .19, .13, .10])), .826),
+           (lambda y: float(np.interp(y, [.35, .60, .78, .86, 1.0], [.26, .24, .16, .09, .08])), .822))
+SHELL = Shell(KEEL, CREASES, (6, 5, 5, 9, 8, 16, 9, 12, 8, 14), NOSE, TAIL, ((.10, .745), (.30, .945)), plan, ((1.82, 1.38), (-1.98, -1.45)),
+              corners=CORNERS)
 front_z, rear_z = SHELL.front_z, SHELL.rear_z
 
 
@@ -294,7 +296,8 @@ def paint(t, v, c):
         s.poly([(-.352, .787), (-.484, .787), (-.490, .802), (-.346, .802)], t.BLACK, t.MATTE)
         s.poly([(.838, .548), (.872, .548), (.874, .586), (.836, .586)], SILVER, t.LAMP)  # écusson GT-R
         s.poly([(.842, .553), (.868, .553), (.869, .568), (.841, .568)], RED, t.LAMP)
-    seam(v["right"], [(-1.600, .650), (-1.597, .773), (-1.764, .773), (-1.768, .650)], .003, close=True)
+    # Trappe à essence : un joint fin, aux coins arrondis
+    v["right"].line([(-1.612, .650), (-1.600, .662), (-1.598, .761), (-1.610, .773), (-1.752, .773), (-1.764, .761), (-1.768, .662), (-1.756, .650)], .002, JOINT, close=True)
     for sg in (1, -1):
         seam(top, [(z, sg * x) for z, x in CAPOT])
         seam(top, [(-2.12, sg * .617), (-2.014, sg * .620), (-1.755, sg * .650), (-1.519, sg * .645)])

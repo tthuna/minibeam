@@ -21,9 +21,6 @@ enum Lamps {
     Fixed { x: f32, height: f32 },
     /// Couvercle de z.0 (charnière) à z.1 et de x.0 à x.1 ; nombre d'optiques rondes, 0 pour une rectangulaire.
     Popup { z: (f32, f32), x: (f32, f32), round: u8 },
-    /// Comme Popup, mais tout le bloc se lève : axe `back` en arrière du couvercle, et optique en hauteur dans une
-    /// façade noire ; `lens` : largeur et hauteur.
-    Pod { z: (f32, f32), x: (f32, f32), back: f32, lens: (f32, f32) },
 }
 use Lamps::*;
 
@@ -34,7 +31,7 @@ const LAMPS: [Lamps; SPECS.len()] = [
     Fixed { x: 0.66, height: 0.62 },                          // BRZ
     Fixed { x: 0.52, height: 0.65 },                          // R32
     Fixed { x: 0.60, height: 0.65 },                          // R34
-    Pod { z: (1.905, 2.045), x: (0.366, 0.668), back: 0.12, lens: (0.20, 0.14) }, // AE86
+    Popup { z: (1.685, 1.965), x: (0.335, 0.665), round: 0 }, // AE86
     Fixed { x: 0.58, height: 0.65 },                          // Impreza coupé
     Popup { z: (1.60, 1.93), x: (0.40, 0.76), round: 0 },     // RX-7 FC3S
     Popup { z: (1.53, 1.79), x: (0.42, 0.70), round: 1 },     // RX-7 FD3S
@@ -53,7 +50,7 @@ const LAMPS: [Lamps; SPECS.len()] = [
 ];
 
 pub fn pops_up(model: u8) -> bool {
-    matches!(LAMPS[model as usize % LAMPS.len()], Popup { .. } | Pod { .. })
+    matches!(LAMPS[model as usize % LAMPS.len()], Popup { .. })
 }
 
 /// Milieu du feu arrière gauche, pour son halo.
@@ -160,27 +157,24 @@ impl Shape {
 pub fn fit(model: usize, vertices: &[Vertex], indices: &[u32], groups: &[(u32, i32, i32)]) -> Fitted {
     let &(_, first, count) = groups.iter().find(|g| g.0 == CAR_TEXTURE).expect("carrosserie");
     let skin = Skin { vertices, indices: &indices[first as usize..(first + count) as usize] };
-    let (z, x, round, back, pod) = match LAMPS[model] {
+    let (z, x, round) = match LAMPS[model] {
         Fixed { x, height } => {
             let y = height - RIDE;
             let front = skin.reach(vec2(x, y), |p| vec2(p.x, p.y), |p| p.z).unwrap_or(2.0);
             return Fitted { lamp: vec3(x, y, front), blocks: None };
         }
-        Popup { z, x, round } => (z, x, round, 0.0, None),
-        Pod { z, x, back, lens } => (z, x, 0, back, Some(lens)),
+        Popup { z, x, round } => (z, x, round),
     };
     let surface = |x: f32, z: f32| skin.reach(vec2(x, z), |p| vec2(p.x, p.z), |p| p.y).unwrap_or(0.25);
     let middle = (x.0 + x.1) * 0.5;
-    let hinge = vec2(surface(middle, z.0 - back), z.0 - back);
-    // Assez ouvert pour découvrir une façade de 14 cm, ou celle que demande l'optique, du côté où le capot est le plus haut
+    let hinge = vec2(surface(middle, z.0), z.0);
+    // Assez ouvert pour découvrir une façade de 14 cm du côté où le capot est le plus haut
     let inner = x.0 + 0.03;
     let shown = |angle: f32| {
         let top = turn(vec3(inner, surface(inner, z.1), z.1), hinge, angle);
         top.y - surface(inner, top.z)
     };
-    let wanted = pod.map_or(0.14, |lens| lens.1 + 0.045);
-    let widest = if pod.is_some() { 95 } else { 68 };
-    let angle = (40..widest).map(|a| a as f32 / 100.0).find(|a| shown(*a) > wanted).unwrap_or(widest as f32 / 100.0);
+    let angle = (40..68).map(|a| a as f32 / 100.0).find(|a| shown(*a) > 0.14).unwrap_or(0.68);
     let mut shape = Shape::default();
 
     // Couvercle : la tôle elle-même, avec son dessin
@@ -214,36 +208,25 @@ pub fn fit(model: usize, vertices: &[Vertex], indices: &[u32], groups: &[(u32, i
             shape.quad([a, b, foot(b), foot(a)].map(shut), facing(vec3(out, 0.0, 0.0)), [1.0; 3], PAINT, true);
         }
     }
-    if pod.is_some() {
-        // L'arrière du bloc quitte la tôle lui aussi
-        for i in 0..N {
-            let (a, b) = (open(lid[0][i]), open(lid[0][i + 1]));
-            let foot = |p: Vec3| vec3(p.x, surface(p.x, p.z) - 0.05, p.z);
-            shape.quad([a, b, foot(b), foot(a)].map(shut), facing(-Vec3::Z), [1.0; 3], PAINT, true);
-        }
-    }
     let edge: Vec<Vec3> = (0..=N).map(|i| open(lid[N][i])).collect();
     let face = edge[N / 2].z - 0.003;
     let floor = |x: f32| surface(x, face);
     for s in edge.windows(2) {
         let [a, b] = [s[0], s[1]].map(|p| vec3(p.x, p.y, face));
         let foot = |p: Vec3| vec3(p.x, floor(p.x) - 0.05, face);
-        let (color, mat) = if pod.is_some() { ([0.022, 0.022, 0.025], PLASTIC) } else { ([1.0; 3], PAINT) };
-        shape.quad([a, b, foot(b), foot(a)].map(shut), facing(Vec3::Z), color, mat, true);
+        shape.quad([a, b, foot(b), foot(a)].map(shut), facing(Vec3::Z), [1.0; 3], PAINT, true);
     }
 
     // Optique : verre sur toute la face, lampes par-dessus
     // Elle suit l'inclinaison du couvercle, qui plonge vers l'aile.
-    let margin = pod.map_or(0.024, |lens| (x.1 - x.0 - lens.0) * 0.5);
-    let (x0, x1) = (x.0 + margin, x.1 - margin);
+    let (x0, x1) = (x.0 + 0.024, x.1 - 0.024);
     let brow = |x: f32| {
         let i = edge.iter().rposition(|p| p.x <= x).unwrap_or(0).min(N - 1);
         edge[i].y + (edge[i + 1].y - edge[i].y) * (x - edge[i].x) / (edge[i + 1].x - edge[i].x)
     };
-    let visor = if pod.is_some() { 0.024 } else { 0.014 };
-    let (y0, y1) = (brow(x0) - visor, brow(x1) - visor);
+    let (y0, y1) = (brow(x0) - 0.014, brow(x1) - 0.014);
     let high = |x: f32| y0 + (y1 - y0) * (x - x0) / (x1 - x0);
-    let tall = (y0 - floor(inner) - 0.014).min(pod.map_or(0.105, |lens| lens.1));
+    let tall = (y0 - floor(inner) - 0.014).min(0.105);
     let mut pane = |corners: [(f32, f32); 4], out: f32, color: [f32; 3], mat: u8| {
         shape.quad(corners.map(|(x, y)| shut(vec3(x, y, face + out))), facing(Vec3::Z), color, mat, true);
     };
