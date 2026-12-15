@@ -1,4 +1,5 @@
 launcher 3 4768748 c824ff771de6079c
+0.5.2b 113923882 2026-12-14 GT-R R32 : montants droits et habitacle refait d'après la vidéo ; AE86 : capot plat, phares escamotables et antibrouillards jaunes
 0.5.2 113616771 2026-12-14 Multijoueur sans délai sur sa propre voiture, objets à renverser, nouveaux sons de moteur et de turbo, Toyota AE86 remodelée, nouvel affichage wgpu
 0.5.1e 94026666 2026-12-13 Nissan Skyline GT-R R32 entièrement remodelée et nouvelles jantes GT-R à 5 branches
 0.5.1d 92821662 2026-12-13 Embrayage enfoncé, le régime redescend dès qu'on lâche l'accélérateur
