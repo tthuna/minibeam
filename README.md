@@ -1,58 +1,60 @@
 # MiniBeam
 
-Petit jeu de voitures à carrosserie déformable, en multijoueur, sur six tracés : Nevers Magny-Cours, la route 33 du mont Haruna, Spa-Francorchamps, Montréal tel qu'en 1988, la Nordschleife du Nürburgring et l'Autobahn A 5. Vingt et une voitures, de la Renault Super 5 GT Turbo à la Ferrari F40. Windows 10 ou 11, carte graphique compatible Vulkan ou DirectX 12.
+A small multiplayer car game with deformable bodywork, on six tracks: Nevers Magny-Cours, Route 33 on Mount Haruna, Spa-Francorchamps, Montreal as it was in 1988, the Nürburgring Nordschleife and the A 5 Autobahn. Twenty-one cars, from the Renault Super 5 GT Turbo to the Ferrari F40. Windows 10 or 11 with a Vulkan or DirectX 12 compatible graphics card.
 
-**[Télécharger le lanceur](https://github.com/tthuna/minibeam/releases/latest/download/MiniBeam-Launcher.exe)** : il installe le jeu et le garde à jour.
+**[Download the launcher](https://github.com/tthuna/minibeam/releases/latest/download/MiniBeam-Launcher.exe)**: it installs the game and keeps it up to date.
 
-Si Windows affiche « Windows a protégé votre ordinateur » : Informations complémentaires, puis Exécuter quand même (l'exe n'est pas signé).
+If Windows shows "Windows protected your PC": More info, then Run anyway (the exe is not signed).
 
-Pour jouer à plusieurs, tous les joueurs prennent la même version. L'hôte choisit « Jouer », les autres « Rejoindre un ami » avec son adresse IP (Radmin VPN, port UDP 7777). Chaque PC calcule sa propre voiture : elle répond tout de suite, même avec une connexion lente, et les autres joueurs la voient avec un léger retard.
+To play together, everyone needs the same version. The host picks "Jouer" (Play), the others "Rejoindre un ami" (Join a friend) with the host's IP address (Radmin VPN, UDP port 7777). Each PC simulates its own car: it responds instantly, even on a slow connection, and other players see it with a slight delay.
 
-## Commandes
+The game's menus are in French.
 
-Par défaut, sur un clavier AZERTY : `Z` `Q` `S` `D` ou les flèches pour conduire, `Espace` pour le frein à main, `R` pour réparer, `F` pour les phares, `C` pour changer de vue (poursuite, capot, devant la grille), `Échap` pour la pause : reprendre, régler les options ou revenir au menu. Seul, la partie s'arrête ; à plusieurs, elle continue.
+## Controls
 
-Le menu **Options** règle les volumes, le plein écran, les touches et la boîte de vitesses. En boîte manuelle, `E` monte et `A` descend, dans l'ordre R, N, 1 à 5 ou 6 selon la boîte du vrai modèle ; la marche arrière s'engage presque à l'arrêt, et le frein ne fait que freiner. En automatique, garder le frein à l'arrêt fait reculer.
+By default, on an AZERTY keyboard: `Z` `Q` `S` `D` or the arrow keys to drive, `Space` for the handbrake, `R` to repair, `F` for the headlights, `C` to change view (chase, hood, front grille), `Esc` to pause: resume, change options or return to the menu. Solo, the game stops; in multiplayer, it keeps running.
 
-Avec **Manuelle + embrayage**, il faut tenir `Maj gauche` pour changer de rapport : rien ne coupe les gaz, et, embrayage enfoncé, le régime monte avec l'accélérateur et redescend dès qu'on le lâche.
+The **Options** menu sets volume, full screen, key bindings and gearbox. In manual mode, `E` shifts up and `A` shifts down, through R, N, 1 to 5 or 6 depending on the gearbox of the real model; reverse engages when almost stopped, and the brake only brakes. In automatic mode, holding the brake while stopped makes the car reverse.
 
-Clic maintenu et souris tournent la caméra, la molette l'éloigne, `V` la recentre.
+With **Manuelle + embrayage** (manual + clutch), hold `Left Shift` to change gear: nothing cuts the throttle, and with the clutch pressed, the revs climb with the accelerator and drop as soon as you let go.
 
-On y choisit aussi :
+Hold a mouse button and move to orbit the camera, scroll to zoom out, press `V` to recenter it.
 
-- **Physique** : réaliste (pneus progressifs, frein moteur, suspensions et différentiel propres à chaque voiture, répartition du couple variable sur les GT-R, volant qui contre-braque de lui-même dans une glissade) ou classique, celle des premières versions, qui part vite en dérapage. Chaque joueur a la sienne.
-- **Aide au redressement** (physique réaliste) : à 100 %, le volant contre-braque de lui-même et rattrape les glissades ; plus bas, la voiture glisse davantage et c'est au joueur de contre-braquer. Frein à main tiré, l'aide se coupe, pour lancer un drift. En glisse, un coup de frein en contre-braquant porte le poids sur l'avant et fait basculer la voiture dans un drift de l'autre côté.
-- **Gomme des pneus** : Hard (80 % d'adhérence), Medium (100 %), Soft (115 %) ou Hyper-soft (130 %). Les pneus ne s'usent pas.
-- **Adhérence** : réglage fin de 50 à 150 %, dans les deux physiques.
-- **Rétroviseur** : affiché en haut de l'écran, ou masqué.
-- **Compteurs** : arc numérique, cadrans à aiguille, barre de course ou discret. Les voitures à turbo ont une jauge de pression en bar. Les Skyline GT-R ont en plus le cadran du couple envoyé aux roues avant, en kg·m.
-- **Antipatinage (TCS)** : coupé, trop de gaz fait patiner les roues, qui perdent leur tenue en virage.
-- **Antiblocage (ABS)** : coupé, un frein gardé enfoncé bloque les roues ; il faut freiner par impulsions. Activé, il laisse tourner pendant le freinage.
+The same menu also offers:
 
-## Objets à renverser
+- **Physics**: realistic (progressive tires, engine braking, suspension and differential specific to each car, variable torque split on the GT-Rs, a steering wheel that countersteers on its own in a slide) or classic, the physics of the first versions, which drifts easily. Each player has their own.
+- **Recovery assist** (realistic physics): at 100%, the wheel countersteers on its own and catches slides; lower, the car slides more and countersteering is up to you. With the handbrake pulled, the assist turns off so you can start a drift. While sliding, a dab of brake with countersteer moves weight to the front and flicks the car into a drift the other way.
+- **Tire compound**: Hard (80% grip), Medium (100%), Soft (115%) or Hyper-soft (130%). Tires do not wear.
+- **Grip**: fine adjustment from 50 to 150%, in both physics modes.
+- **Rear-view mirror**: shown at the top of the screen, or hidden.
+- **Gauges**: digital arc, needle dials, race bar or minimal. Turbo cars have a boost gauge in bar. Skyline GT-Rs also have the gauge for torque sent to the front wheels, in kg·m.
+- **Traction control (TCS)**: when off, too much throttle spins the wheels, which lose grip in corners.
+- **Anti-lock brakes (ABS)**: when off, holding the brake locks the wheels, so you have to pump it. When on, it keeps them turning while braking.
 
-Cônes, piles de pneus, bottes de paille, barrières en plastique et panneaux de virage bordent tous les tracés, hors de la trajectoire ; sur l'Autobahn, ils forment des chantiers sur la bande d'arrêt d'urgence. Ils volent, roulent et s'entrechoquent, et les plus lourds ralentissent la voiture. Tous les joueurs voient les mêmes. Un objet renversé revient à sa place au bout de 25 secondes, quand personne n'est à proximité.
+## Knockable objects
 
-## Nuit et phares
+Cones, tire stacks, straw bales, plastic barriers and corner signs line every track, off the racing line; on the Autobahn, they form roadworks on the hard shoulder. They fly, roll and collide, and the heavier ones slow the car down. All players see the same ones. A knocked-over object returns to its place after 25 seconds, once nobody is nearby.
 
-La ligne **Moment** du menu fait jouer de jour ou de nuit ; là aussi, les joueurs suivent l'hôte. De nuit, les phares s'allument au départ. Les phares escamotables (AE86, RX-7 FC3S et FD3S, NSX, 180SX, F40) sortent du capot à l'allumage et y rentrent à l'extinction. On peut aussi les essayer au garage.
+## Night and headlights
 
-## Circuits
+The **Moment** (time of day) line in the menu sets day or night; players follow the host here too. At night, headlights are on from the start. Pop-up headlights (AE86, RX-7 FC3S and FD3S, NSX, 180SX, F40) rise from the hood when switched on and retract when switched off. You can also try them in the garage.
 
-La ligne **Circuit** du menu choisit où se joue la partie hébergée ; les joueurs qui la rejoignent suivent l'hôte. Au mont Haruna, réparer une voiture tombée en contrebas la repose sur la route.
+## Tracks
 
-Montréal 1988 est reconstitué à partir du tracé actuel : les virages modifiés depuis sont approximatifs.
+The **Circuit** line in the menu picks where the hosted game takes place; players who join follow the host. On Mount Haruna, repairing a car that fell off puts it back on the road.
 
-La Nordschleife est complète (20,7 km, 290 m de dénivelé). L'Autobahn est un tronçon réel sans limitation de l'A 5, entre Darmstadt et Francfort : 9 km dans chaque sens, reliés par deux boucles de demi-tour qui n'existent pas en vrai.
+Montreal 1988 is reconstructed from the current layout: corners changed since then are approximate.
 
-## Développement
+The Nordschleife is complete (20.7 km, 290 m of elevation change). The Autobahn is a real derestricted stretch of the A 5, between Darmstadt and Frankfurt: 9 km in each direction, joined by two turnaround loops that do not exist in real life.
 
-Il faut [Rust](https://rustup.rs). `cargo run` lance le jeu, `cargo run --bin launcher` le lanceur, `cargo test` les tests.
+## Development
 
-Les scripts de `tools/` fabriquent circuit, textures, voitures (Blender) et sons ; leurs résultats sont déjà dans `assets/`.
+You need [Rust](https://rustup.rs). `cargo run` starts the game, `cargo run --bin launcher` the launcher, `cargo test` the tests. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Crédits
+The scripts in `tools/` build the tracks, textures, cars (Blender) and sounds; their output is already in `assets/`.
 
-Tracé : © contributeurs OpenStreetMap (ODbL). Relief : IGN RGE ALTI (Licence Ouverte) et tuiles altimétriques de la GSI (Geospatial Information Authority of Japan), adaptées ; EU-DEM, produit avec le financement de l'Union européenne (Copernicus), adapté. Textures et ciel : Poly Haven (CC0). Police : Barlow Condensed (OFL). Sons : ElevenLabs.
+## Credits
 
-Projet de fan, sans lien avec les constructeurs automobiles ni le circuit.
+Track data: © OpenStreetMap contributors (ODbL). Elevation: IGN RGE ALTI (Licence Ouverte) and GSI (Geospatial Information Authority of Japan) elevation tiles, adapted; EU-DEM, produced with funding by the European Union (Copernicus), adapted. Textures and sky: Poly Haven (CC0). Font: Barlow Condensed (OFL). Sounds: ElevenLabs.
+
+Fan project, not affiliated with the car makers or the circuit.
