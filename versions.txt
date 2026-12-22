@@ -1,4 +1,5 @@
 launcher 3 4768748 c824ff771de6079c
+0.5.3 102643712 2026-12-22 Rendu plus léger (jusqu'à moitié plus d'images par seconde) et réglage Images par seconde : économe ou celle de l'écran
 0.5.2c 113927118 2026-12-14 GT-R R32 : coins avant et arrière arrondis sans déformation ; AE86 : retour à la forme de la 0.5.2
 0.5.2b 113923882 2026-12-14 GT-R R32 : montants droits et habitacle refait d'après la vidéo ; AE86 : capot plat, phares escamotables et antibrouillards jaunes
 0.5.2 113616771 2026-12-14 Multijoueur sans délai sur sa propre voiture, objets à renverser, nouveaux sons de moteur et de turbo, Toyota AE86 remodelée, nouvel affichage wgpu
