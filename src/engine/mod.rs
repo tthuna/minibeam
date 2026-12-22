@@ -53,6 +53,10 @@ struct Engine {
     /// Images affichées depuis le début de la mesure, et cadence précédente.
     count: (u32, Instant, i32),
     capture: Option<PathBuf>,
+    /// Durée minimale d'une image et heure de la prochaine.
+    pace: Duration,
+    due: Instant,
+    full_rate: bool,
 }
 
 thread_local! {
@@ -87,7 +91,10 @@ impl ApplicationHandler for App {
         let attributes = Window::default_attributes().with_title(self.title);
         // Les captures automatiques ont toujours la même taille, quel que soit le réglage de Windows.
         let fixed = cfg!(debug_assertions) && std::env::var_os("MINIBEAM_SHOT").is_some();
-        let attributes = if fixed { attributes.with_inner_size(PhysicalSize::new(SIZE.0, SIZE.1)) } else { attributes.with_inner_size(LogicalSize::new(SIZE.0, SIZE.1)) };
+        // MINIBEAM_SIZE=1920x1080 pour mesurer à une autre taille.
+        let asked = std::env::var("MINIBEAM_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+        let (w, h) = asked.unwrap_or(SIZE);
+        let attributes = if fixed { attributes.with_inner_size(PhysicalSize::new(w, h)) } else { attributes.with_inner_size(LogicalSize::new(SIZE.0, SIZE.1)) };
         let window = Arc::new(events.create_window(attributes).expect("fenêtre"));
         let gpu = match Gpu::new(window.clone()) {
             Ok(gpu) => Rc::new(gpu),
@@ -98,7 +105,7 @@ impl ApplicationHandler for App {
         };
         let now = Instant::now();
         let canvas = Canvas::new(&gpu);
-        ENGINE.set(Some(Engine { window, gpu, canvas, input: Input::default(), started: now, last: now, delta: 1.0 / 60.0, count: (0, now, 60), capture: None }));
+        ENGINE.set(Some(Engine { window, gpu, canvas, input: Input::default(), started: now, last: now, delta: 1.0 / 60.0, count: (0, now, 60), capture: None, pace: Duration::ZERO, due: now, full_rate: false }));
         self.main = Some(start());
     }
 
@@ -154,6 +161,11 @@ impl ApplicationHandler for App {
             let span = (now - e.count.1).as_secs_f32();
             if span > 0.5 {
                 e.count = (0, now, (e.count.0 as f32 / span).round() as i32);
+                // Relu de temps en temps : la fenêtre peut changer d'écran.
+                let hertz = e.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000) as f32 / 1000.0;
+                // Les captures automatiques mesurent la cadence libre, sauf avec MINIBEAM_PACE.
+                let free = cfg!(debug_assertions) && std::env::var_os("MINIBEAM_SHOT").is_some() && std::env::var_os("MINIBEAM_PACE").is_none();
+                e.pace = if free { Duration::ZERO } else { Duration::from_secs_f32(interval(hertz, e.full_rate) as f32 / hertz) };
             }
         });
         if main.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready() {
@@ -177,7 +189,20 @@ impl ApplicationHandler for App {
             // Fenêtre réduite : la partie continue, sans faire tourner la carte graphique.
             std::thread::sleep(Duration::from_millis(10));
         }
+        let rest = with(|e| {
+            let now = Instant::now();
+            // En retard, on repart de maintenant au lieu de rattraper d'un coup.
+            e.due = (e.due + e.pace).max(now);
+            e.due - now
+        });
+        std::thread::sleep(rest);
     }
+}
+
+/// Rafraîchissements de l'écran par image : tous, ou assez peu pour rester à 60 images/s ou juste au-dessus.
+/// Le +1 rattrape les fréquences arrondies, comme 119,88 Hz.
+fn interval(hertz: f32, full_rate: bool) -> u32 {
+    if full_rate { 1 } else { ((hertz + 1.0) / 60.0).max(1.0) as u32 }
 }
 
 /// Affiche ce qui a été dessiné et attend l'image suivante.
@@ -218,6 +243,15 @@ pub fn get_frame_time() -> f32 {
 
 pub fn get_fps() -> i32 {
     with(|e| e.count.2)
+}
+
+/// Autant d'images que l'écran, au lieu de 60 à 119 par seconde.
+pub fn set_full_rate(full: bool) {
+    with(|e| e.full_rate = full);
+}
+
+pub fn full_rate() -> bool {
+    with(|e| e.full_rate)
 }
 
 pub fn set_fullscreen(full: bool) {
@@ -262,4 +296,16 @@ pub fn mouse_position() -> (f32, f32) {
 /// Mouvement de la molette pendant cette image, en crans.
 pub fn mouse_wheel() -> f32 {
     with(|e| e.input.wheel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_never_fall_below_sixty_and_divide_the_refresh_rate() {
+        let every = [50.0, 59.94, 60.0, 75.0, 119.88, 120.0, 143.9, 165.0, 240.0].map(|h| interval(h, false));
+        assert_eq!(every, [1, 1, 1, 1, 2, 2, 2, 2, 4]);
+        assert_eq!(interval(240.0, true), 1);
+    }
 }

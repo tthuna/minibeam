@@ -107,14 +107,20 @@ fn parse_graphics(text: &str) -> Graphics {
 impl App {
     pub fn load_settings(&mut self) {
         self.renderer.graphics = parse_graphics(&load("graphismes.txt"));
+        set_full_rate(load("cadence.txt").trim() == "1");
         (self.audio.volumes, self.fullscreen, self.controls) = parse_settings(&load("parametres.txt"));
         if self.fullscreen {
             set_fullscreen(true);
         }
     }
 
-    /// Ligne 0 : qualité d'ensemble ; ensuite, un réglage par ligne.
+    /// Ligne 0 : qualité d'ensemble ; ensuite, un réglage par ligne, puis la cadence.
     fn set_graphics(&mut self, row: usize, step: i32) {
+        if row > GRAPHICS.len() {
+            set_full_rate(!full_rate());
+            // À part : graphismes.txt a une valeur par réglage graphique, et leur nombre peut changer.
+            return save("cadence.txt", (full_rate() as u8).to_string());
+        }
         let g = &mut self.renderer.graphics;
         let cycle = |v: usize, n: usize| (v as i32 + step).rem_euclid(n as i32) as usize;
         if row == 0 {
@@ -373,6 +379,7 @@ impl Options {
             let quality = PRESETS.iter().find(|p| p.1 == *g).map_or("Personnalisée", |p| p.0);
             let mut l = vec![("Qualité".to_string(), Some(quality.to_string()))];
             l.extend(GRAPHICS.iter().zip(g).map(|((name, values), v)| (name.to_string(), Some(values[*v as usize].to_string()))));
+            l.push(("Images par seconde".into(), Some(if full_rate() { "Écran" } else { "Économe" }.into())));
             l.push(plain("Retour"));
             l
         } else if self.sub == Sub::Keys {
@@ -434,7 +441,7 @@ impl Options {
             if input.step != 0 {
                 app.set(row, input.step);
             }
-        } else if self.sub == Sub::Graphics && row <= GRAPHICS.len() {
+        } else if self.sub == Sub::Graphics && row <= GRAPHICS.len() + 1 {
             if input.step != 0 {
                 app.set_graphics(row, input.step);
                 app.audio.play(Sound::Click, 0.5);

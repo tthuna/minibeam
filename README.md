@@ -27,6 +27,7 @@ The same menu also offers:
 - **Tire compound**: Hard (80% grip), Medium (100%), Soft (115%) or Hyper-soft (130%). Tires do not wear.
 - **Grip**: fine adjustment from 50 to 150%, in both physics modes.
 - **Rear-view mirror**: shown at the top of the screen, or hidden.
+- **Images par seconde** (graphics page): *Économe* stays at 60 fps or just above (72 on a 144 Hz screen); *Écran* matches the screen, smoother but harder on the graphics card.
 - **Gauges**: digital arc, needle dials, race bar or minimal. Turbo cars have a boost gauge in bar. Skyline GT-Rs also have the gauge for torque sent to the front wheels, in kg·m.
 - **Traction control (TCS)**: when off, too much throttle spins the wheels, which lose grip in corners.
 - **Anti-lock brakes (ABS)**: when off, holding the brake locks the wheels, so you have to pump it. When on, it keeps them turning while braking.
