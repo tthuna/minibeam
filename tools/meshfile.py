@@ -7,10 +7,10 @@ class Mesh:
     def __init__(self):
         self.groups = {}
 
-    def tri(self, tex, p, n, uv, color=(1, 1, 1), mat=0.0):
-        """p, n : 3 points et 3 normales ; mat : identifiant de matière (voir le shader)."""
+    def tri(self, tex, p, n, uv, color=(1, 1, 1), mat=0.0, dark=(0, 0, 0)):
+        """p, n : 3 points et 3 normales ; mat : identifiant de matière (voir le shader) ; dark : ombre des creux, de 0 à 1."""
         self.groups.setdefault(tex, []).append(
-            [[*p[i], *n[i], *uv[i], *color, mat] for i in range(3)]
+            [[*p[i], *n[i], *uv[i], *color, mat, dark[i]] for i in range(3)]
         )
 
     def quad(self, tex, a, b, c, d, uv=((0, 0), (1, 0), (1, 1), (0, 1)), color=(1, 1, 1), mat=0.0, n=None):
@@ -38,7 +38,7 @@ class Mesh:
         verts, index, groups = [], [], []
         base = first = 0
         for tex, tris in sorted(self.groups.items()):
-            v = np.asarray(tris, np.float32).reshape(-1, 12)
+            v = np.asarray(tris, np.float32).reshape(-1, 13)
             # Positions au centième de millimètre : plus grossières, elles font onduler les reflets
             u, inv = np.unique(np.round(v, 5), axis=0, return_inverse=True)
             verts.append(u)
@@ -55,6 +55,7 @@ class Mesh:
             out = np.zeros(len(v), [("pos", "<f4", 3), ("uv", "<f4", 2), ("n", "u1", 4), ("c", "u1", 4)])
             out["pos"], out["uv"] = v[:, :3], v[:, 6:8]
             out["n"][:, :3] = np.round(v[:, 3:6] * 127 + 128)
+            out["n"][:, 3] = np.round(v[:, 12] * 240)  # au-delà : pièce mobile des phares, voir le shader
             out["c"][:, :3] = np.round(np.clip(v[:, 8:11], 0, 1) * 255)
             out["c"][:, 3] = v[:, 11]
             f.write(out.tobytes())

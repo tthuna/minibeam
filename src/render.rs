@@ -15,7 +15,7 @@ use std::rc::Rc;
 pub struct Vertex {
     pub pos: Vec3,
     pub uv: Vec2,
-    /// Voir `normal` ; le quatrième est libre.
+    /// Voir `normal` ; le quatrième : ombre des creux de 0 à 240, 255 pour une pièce mobile des phares.
     pub normal: [u16; 4],
     /// Couleur, puis identifiant de matière (ou alpha pour les sprites).
     pub color: [u8; 4],
@@ -38,7 +38,10 @@ pub const PAINTS: [(&str, [f32; 3]); 8] = [
     ("Vert anglais", [0.008, 0.075, 0.030]),
     ("Orange", [0.75, 0.14, 0.008]),
 ];
-pub const WHEELS: [&str; 5] = ["5 branches or", "10 branches argent", "7 branches blanches", "5 branches GT-R", "8 branches noires"];
+pub const WHEELS: [&str; 12] = [
+    "5 branches or", "10 branches argent", "7 branches blanches", "5 branches GT-R", "8 branches noires",
+    "Impreza Type R", "Skyline R34", "180SX", "RX-7 FC3S", "RX-7 FD3S", "Volvo rayons", "Volvo 5 branches",
+];
 
 /// Réglages graphiques : nom et valeurs possibles, de la plus légère à la plus belle.
 pub const GRAPHICS: [(&str, &[&str]); 6] = [
@@ -114,9 +117,20 @@ const RIMS: [&[u8]; WHEELS.len()] = [
     asset!("models/jante_blanc.mesh"),
     asset!("models/jante_gtr.mesh"),
     asset!("models/jante_noir.mesh"),
+    asset!("models/jante_impreza_coupe.mesh"),
+    asset!("models/jante_r34.mesh"),
+    asset!("models/jante_180sx.mesh"),
+    asset!("models/jante_fc3s.mesh"),
+    asset!("models/jante_fd3s.mesh"),
+    asset!("models/jante_volvo_break.mesh"),
+    asset!("models/jante_volvo.mesh"),
 ];
 /// Groupe de texture réservé à la carrosserie (CARTEX dans build_cars.py).
 pub const CAR_TEXTURE: u32 = 100;
+/// Groupe des vitres et des verres d'optique, dessinés par transparence (CLEAR dans build_cars.py).
+const CLEAR_PARTS: u32 = 101;
+/// Voitures refaites en 0.5.4, avec habitacle : elles seules ont la peinture vernie.
+const VARNISHED: [u8; 7] = [4, 6, 7, 8, 10, 16, 17];
 
 pub struct CarView {
     pub points: [Vec3; POINTS],
@@ -217,6 +231,7 @@ struct ViewPipelines {
     terrain: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
+    glazing: wgpu::RenderPipeline,
 }
 
 /// Cibles de rendu, recréées quand la fenêtre ou les réglages changent.
@@ -264,6 +279,7 @@ struct Call<'a> {
     range: std::ops::Range<u32>,
     texture: &'a wgpu::BindGroup,
     offset: u32,
+    clear: bool,
 }
 
 struct Layouts {
@@ -401,10 +417,13 @@ impl ViewPipelines {
             alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
         };
         let veil = Some(wgpu::ColorTargetState { format, blend: Some(over), write_mask: ColorWrites::COLOR });
+        let layered = wgpu::BlendState { color: BlendComponent { src_factor: BlendFactor::One, ..over.color }, ..over };
+        let glass = Some(wgpu::ColorTargetState { format, blend: Some(layered), write_mask: ColorWrites::COLOR });
         ViewPipelines {
             object: pipeline(gpu, Recipe { module: &shaders.object, stages: ("solid", "surface"), layouts: &objects, mesh: true, color: opaque(), samples, depth: near() }),
             terrain: pipeline(gpu, Recipe { module: &shaders.terrain, stages: ("solid", "terrain"), layouts: &ground, mesh: true, color: opaque(), samples, depth: near() }),
             sky: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("dome", "sky"), layouts: &[&l.view], mesh: false, color: opaque(), samples, depth: depth(false, LessEqual, Default::default()) }),
+            glazing: pipeline(gpu, Recipe { module: &shaders.object, stages: ("solid", "glazing"), layouts: &objects, mesh: true, color: glass, samples, depth: depth(false, LessEqual, Default::default()) }),
             // Les bouffées de fumée sont masquées par le décor, mais ne se masquent pas entre elles.
             sprite: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("puff", "sprite"), layouts: &[&l.view], mesh: true, color: veil, samples, depth: depth(false, LessEqual, Default::default()) }),
         }
@@ -492,7 +511,9 @@ fn refine(v: &mut [Vertex], i: &[u32]) {
         let near = faces.map(|f| if f.dot(old) < 0.0 { -*f } else { *f }).filter(|f| f.normalize_or_zero().dot(old) > 0.88);
         let new = near.filter(|f| f.is_finite()).sum::<Vec3>().normalize_or_zero();
         if new.dot(old) > 0.9986 {
+            let dark = vertex.normal[3];
             vertex.normal = normal(new);
+            vertex.normal[3] = dark;
         }
     }
 }
@@ -896,7 +917,7 @@ impl Renderer {
             let mut p = encoder.begin_render_pass(&pass(&[], Some(&targets.shadow)));
             p.set_pipeline(&self.shadow_pipeline);
             p.set_bind_group(0, &view_group(0), &[]);
-            draw_calls(&mut p, objects, &shadows);
+            draw_calls(&mut p, objects, &shadows, false);
         }
         let far = |r| Some(wgpu::Color { r, g: 0.0, b: 0.0, a: 5000.0 });
         for (slot, calls, ground, camera, sprites) in &lists {
@@ -913,7 +934,7 @@ impl Renderer {
             let mut p = encoder.begin_render_pass(&pass(&colors, Some(depth)));
             p.set_bind_group(0, &view_group(*slot), &[]);
             p.set_pipeline(&pipelines.object);
-            draw_calls(&mut p, objects, calls);
+            draw_calls(&mut p, objects, calls, false);
             if let Some(place) = place {
                 p.set_pipeline(&pipelines.terrain);
                 p.set_bind_group(1, objects, &[*ground]);
@@ -928,6 +949,8 @@ impl Renderer {
                 p.set_pipeline(&pipelines.sky);
                 p.draw(0..3, 0..1);
             }
+            p.set_pipeline(&pipelines.glazing);
+            draw_calls(&mut p, objects, calls, true);
             if *sprites > 0 {
                 p.set_pipeline(&pipelines.sprite);
                 p.set_vertex_buffer(0, self.sprites.0.slice(..));
@@ -1029,7 +1052,7 @@ impl Renderer {
             let mut uniforms = ObjectUniforms {
                 mvp: base * model,
                 model,
-                opts: vec4(1.0, flag(car.brake), 0.0, bright),
+                opts: vec4(1.0, flag(car.brake), flag(VARNISHED.contains(&car.look.model)), bright),
                 paint: vec4(paint[0], paint[1], paint[2], 1.0),
                 delta: std::array::from_fn(|i| (inverse.transform_point3(car.points[i]) - rest[i]).extend(0.0)),
                 ..fixed
@@ -1062,8 +1085,9 @@ impl Renderer {
     }
 }
 
-fn draw_calls(p: &mut wgpu::RenderPass, objects: &wgpu::BindGroup, calls: &[Call]) {
-    for c in calls {
+/// Dessine les morceaux opaques, ou les transparents.
+fn draw_calls(p: &mut wgpu::RenderPass, objects: &wgpu::BindGroup, calls: &[Call], clear: bool) {
+    for c in calls.iter().filter(|c| c.clear == clear) {
         p.set_bind_group(1, objects, &[c.offset]);
         p.set_bind_group(2, c.texture, &[]);
         p.set_vertex_buffer(0, c.mesh.vertices.slice(..));
@@ -1108,7 +1132,7 @@ fn visible(mesh: &Mesh, view: &Mat4) -> Vec<usize> {
 /// Ajoute les morceaux visibles d'un modèle ; `texture` : image de chaque groupe.
 fn add<'a>(calls: &mut Vec<Call<'a>>, mesh: &'a Mesh, offset: u32, texture: impl Fn(u32) -> &'a wgpu::BindGroup, view: &Mat4) {
     for (t, first, count) in visible(mesh, view).into_iter().map(|k| mesh.groups[k]) {
-        calls.push(Call { mesh, range: first as u32..(first + count) as u32, texture: texture(t), offset });
+        calls.push(Call { mesh, range: first as u32..(first + count) as u32, texture: texture(t), offset, clear: t == CLEAR_PARTS });
     }
 }
 

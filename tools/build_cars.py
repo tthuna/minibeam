@@ -2,6 +2,7 @@
 Usage : blender -b --factory-startup --python tools/build_cars.py [-- dossier_apercus [voiture...]]
 Repère du modèle = repère du jeu (x gauche, y haut, z avant) ; Blender reçoit (x, -z, y)."""
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import rims  # noqa: E402
 from car_specs import load  # noqa: E402
 from meshfile import Mesh  # noqa: E402
 
@@ -18,9 +20,11 @@ OUT = HERE.parent / "assets/models"
 RIDE = 0.352  # hauteur du plancher physique (nœuds y = 0) au repos
 WHEEL_Z, WHEEL_X, WHEEL_R = 1.3, 0.73, 0.33
 LEN, TALL, WIDE = 4.5, 1.5, 1.8
-CARTEX, PLAIN = 100, 2
+CARTEX, CLEAR, PLAIN = 100, 101, 2  # groupes : carrosserie, pièces transparentes, reste
 # Matières du shader : voir le fragment shader de render.rs
 BODY, METAL, RUBBER, GLOW, GLASS, CHROME, PLASTIC, PAINT, BRAKE = 1, 2, 3, 4, 6, 9, 10, 11, 8
+# Transparentes : vitre teintée, verre de phare ou de feu. Opaques : tissu et garnitures de l'habitacle, plastique coloré brillant.
+VITRE, VERRE, HABITACLE, OPTIQUE = 13, 14, 15, 16
 
 to_bl = lambda p: (p[0], -p[2], p[1])
 from_bl = lambda p: (p[0], p[2], -p[1])
@@ -292,6 +296,12 @@ def wheel(kind):
     R, W = WHEEL_R, .105
     rim = .228
     c0 = (0, RIDE, 0)
+    if kind in rims.RIMS:  # jantes d'origine, avec leur pneu et leur disque, dessinées dans rims.py
+        b = sys.modules[__name__]
+        rims.tyre(b, R, W, rim, c0)
+        rims.disc(b, W, c0)
+        lathe("fond", [(0, -W * .55), (rim - .01, -W * .55)], c0, "x", PLASTIC, (.02, .02, .022), 40)
+        return rims.RIMS[kind](b, W, rim, c0)
     lathe("pneu", [(rim - .004, -W * .85), (rim + .012, -W * .98), (R - .045, -W * 1.0), (R - .014, -W * .88), (R, -W * .72), (R, -W * .40),
                    (R - .007, -W * .38), (R - .007, -W * .33), (R, -W * .31), (R, -W * .03), (R - .007, -W * .01), (R - .007, W * .04), (R, W * .06),
                    (R, W * .33), (R - .007, W * .35), (R - .007, W * .40), (R, W * .42), (R, W * .72), (R - .014, W * .88),
@@ -348,8 +358,35 @@ def body_uv(p, n):
     return lambda x, y, z: ((LEN / 2 - z) / LEN, (2 * TALL + WIDE / 2 - x) / total)
 
 
-def export(name):
-    out = Mesh()
+def creases(p, n, lift):
+    """Ombre des creux en chaque point : part du ciel cachée à moins de 45 cm par les pièces opaques.
+    lift : hauteur de départ au-dessus de la surface, pour ignorer les reliefs plus petits."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    verts, faces = [], []
+    for ob in bpy.context.scene.objects:
+        if ob.type == "MESH" and ob["mat"] not in (VITRE, VERRE):
+            base = len(verts)
+            verts += [v.co.copy() for v in ob.data.vertices]
+            faces += [[base + v for v in t.vertices] for t in ob.data.loop_triangles]
+    tree, far = BVHTree.FromPolygons(verts, faces), .45
+    k = np.arange(28) + .5  # directions réparties selon le cosinus
+    r, a = np.sqrt(k / len(k)), k * math.pi * (3 - math.sqrt(5))
+    local = np.stack([r * np.cos(a), r * np.sin(a), np.sqrt(1 - r * r)], 1)
+    side = np.cross(n, np.where(abs(n[:, :1]) < .7, [[1., 0, 0]], [[0, 1., 0]]))
+    side /= np.linalg.norm(side, axis=1)[:, None] + 1e-12
+    frame = np.stack([side, np.cross(n, side), n], 1)
+    out = np.zeros(len(p))
+    for i, (o, rays) in enumerate(zip((p + n * lift[:, None]).tolist(), np.einsum("kj,ijl->ikl", local, frame).tolist())):
+        o = Vector(o)
+        hits = (tree.ray_cast(o, Vector(d), far)[3] for d in rays)
+        out[i] = sum(1 - (h / far) ** 1.5 for h in hits if h is not None)
+    return np.clip(out / len(k), 0, 1)
+
+
+def export(name, shaded=False):
+    """shaded : calcule aussi l'ombre des creux, pour les voitures refaites et leurs jantes."""
+    out, rows = Mesh(), []
     for ob in bpy.context.scene.objects:
         if ob.type != "MESH":
             continue
@@ -373,7 +410,22 @@ def export(name):
                 else:
                     f = body_uv(c, fn)
                     uv = [f(q[0], q[1] + RIDE, q[2]) for q in p]
-            out.tri(CARTEX if mat == BODY else PLAIN, p, n, uv, color, mat)
+            rows.append((CARTEX if mat == BODY else CLEAR if mat in (VITRE, VERRE) else PLAIN, p, n, uv, color, mat))
+    dark = np.zeros((len(rows), 3))
+    if shaded:
+        # Tôle : départ plus haut et lissage, sinon chaque baguette ou jonc sème des dents sombres sur ses voisins
+        q = np.array([[*to_bl(a), *to_bl(b), r[0] == CARTEX] for r in rows for a, b in zip(r[1], r[2])], float)
+        u, back = np.unique(np.round(q, 4), axis=0, return_inverse=True)
+        back, skin = back.reshape(-1), u[:, 6] > 0
+        d = creases(u[:, :3], u[:, 3:6], np.where(skin, .012, .0025))
+        t = back.reshape(-1, 3)
+        a, b = t[:, [0, 1, 2, 1, 2, 0]].ravel(), t[:, [1, 2, 0, 0, 1, 2]].ravel()
+        count = np.maximum(np.bincount(a, minlength=len(u)), 1)
+        for _ in range(3):
+            d = np.where(skin, .4 * d + .6 * np.bincount(a, d[b], len(u)) / count, d)
+        dark = d[back].reshape(-1, 3)
+    for r, d in zip(rows, dark):
+        out.tri(*r, d)
     out.write(OUT / f"{name}.mesh")
 
 
@@ -462,13 +514,13 @@ for name, spec in (load(cars) if cars or not only else {}).items():
         lower_body(spec)
         cabin(spec)
     spec.get("details", lambda b, c: details(c))(sys.modules[__name__], spec)
-    export(name)
+    export(name, "SANS_OMBRES" not in os.environ and spec.get("realiste", False))
     if folder:
         preview(name, folder)
     bpy.ops.wm.save_as_mainfile(filepath=str(HERE / f"data/{name}.blend"))
-for kind in [a[6:] for a in only if a.startswith("jante_")] if only else ("or", "argent", "blanc", "gtr", "noir"):
+for kind in [a[6:] for a in only if a.startswith("jante_")] if only else ("or", "argent", "blanc", "gtr", "noir", *rims.RIMS):
     reset()
     wheel(kind)
-    export(f"jante_{kind}")
+    export(f"jante_{kind}", "SANS_OMBRES" not in os.environ and kind in rims.RIMS)
     if folder:
         preview(f"jante_{kind}", folder)

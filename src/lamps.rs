@@ -30,20 +30,20 @@ const LAMPS: [Lamps; SPECS.len()] = [
     Fixed { x: 0.58, height: 0.65 },                          // Impreza Rallye
     Fixed { x: 0.66, height: 0.62 },                          // BRZ
     Fixed { x: 0.52, height: 0.65 },                          // R32
-    Fixed { x: 0.60, height: 0.65 },                          // R34
+    Fixed { x: 0.492, height: 0.664 },                        // R34
     Popup { z: (1.685, 1.965), x: (0.335, 0.665), round: 0 }, // AE86
-    Fixed { x: 0.58, height: 0.65 },                          // Impreza coupé
-    Popup { z: (1.60, 1.93), x: (0.40, 0.76), round: 0 },     // RX-7 FC3S
-    Popup { z: (1.53, 1.79), x: (0.42, 0.70), round: 1 },     // RX-7 FD3S
+    Fixed { x: 0.52, height: 0.59 },                          // Impreza coupé
+    Popup { z: (1.815, 2.016), x: (0.400, 0.660), round: 0 }, // RX-7 FC3S
+    Popup { z: (1.630, 1.900), x: (0.495, 0.730), round: 0 }, // RX-7 FD3S
     Popup { z: (1.56, 1.86), x: (0.40, 0.74), round: 2 },     // NSX
-    Popup { z: (1.60, 1.92), x: (0.42, 0.76), round: 0 },     // 180SX
+    Popup { z: (1.770, 2.040), x: (0.380, 0.655), round: 0 }, // 180SX
     Fixed { x: 0.53, height: 0.626 },                         // Sil80
     Fixed { x: 0.51, height: 0.60 },                          // BX
     Fixed { x: 0.55, height: 0.625 },                         // 205
     Fixed { x: 0.55, height: 0.615 },                         // Super 5
     Fixed { x: 0.565, height: 0.652 },                        // Alpina B6
-    Fixed { x: 0.465, height: 0.66 },                         // Volvo 240
-    Fixed { x: 0.465, height: 0.66 },                         // Volvo 240 break
+    Fixed { x: 0.469, height: 0.718 },                        // Volvo 240
+    Fixed { x: 0.469, height: 0.718 },                        // Volvo 240 break
     Fixed { x: 0.48, height: 0.662 },                         // 190 E Evo II
     Popup { z: (1.52, 1.82), x: (0.42, 0.76), round: 2 },     // F40
     Fixed { x: 0.485, height: 0.545 },                        // 250 GTO
@@ -55,8 +55,18 @@ pub fn pops_up(model: u8) -> bool {
 
 /// Milieu du feu arrière gauche, pour son halo.
 pub fn tail(model: u8) -> Vec3 {
-    // La 250 GTO a ses feux plus bas et plus au centre que les autres
-    if model as usize == LAMPS.len() - 1 { vec3(0.52, 0.29, -2.10) } else { vec3(0.66, 0.42, -2.12) }
+    match model {
+        4 => vec3(0.636, 0.511, -2.10),  // R34
+        6 => vec3(0.57, 0.378, -2.09),   // Impreza coupé
+        7 => vec3(0.48, 0.348, -2.13),   // RX-7 FC3S
+        8 => vec3(0.506, 0.392, -2.12),  // RX-7 FD3S
+        10 => vec3(0.56, 0.428, -2.04),  // 180SX
+        16 => vec3(0.616, 0.383, -2.152), // Volvo 240
+        17 => vec3(0.718, 0.463, -2.117), // Volvo 240 break
+        // La 250 GTO a ses feux plus bas et plus au centre que les autres
+        20 => vec3(0.52, 0.29, -2.10),
+        _ => vec3(0.66, 0.42, -2.12),
+    }
 }
 
 /// Durée complète de l'allumage, sortie des blocs comprise, en secondes.
@@ -142,7 +152,7 @@ impl Shape {
             let base = self.vertices.len() as u32;
             for (p, n) in corners.into_iter().zip(normals) {
                 let mut normal = crate::render::normal(vec3(n.x * side, n.y, n.z));
-                normal[3] = moves as u16 * 257;
+                normal[3] = moves as u16 * 65535;
                 let [r, g, b] = color.map(|c| (c * 255.0) as u8);
                 let pos = vec3(p.x * side, p.y, p.z);
                 let uv = if mat == BODY { top_uv(pos.x, pos.z) } else { Vec2::ZERO };
@@ -160,7 +170,9 @@ pub fn fit(model: usize, vertices: &[Vertex], indices: &[u32], groups: &[(u32, i
     let (z, x, round) = match LAMPS[model] {
         Fixed { x, height } => {
             let y = height - RIDE;
-            let front = skin.reach(vec2(x, y), |p| vec2(p.x, p.y), |p| p.z).unwrap_or(2.0);
+            // Optique en relief : la tôle est ouverte à cet endroit, on prend alors le verre ou le réflecteur
+            let reach = |s: &Skin| s.reach(vec2(x, y), |p| vec2(p.x, p.y), |p| p.z);
+            let front = reach(&skin).filter(|z| *z > 1.75).or_else(|| reach(&Skin { vertices, indices })).unwrap_or(2.0);
             return Fitted { lamp: vec3(x, y, front), blocks: None };
         }
         Popup { z, x, round } => (z, x, round),
@@ -197,6 +209,8 @@ pub fn fit(model: usize, vertices: &[Vertex], indices: &[u32], groups: &[(u32, i
     }
     let lid_indices = shape.indices.len();
 
+    // Boîtier : couleur caisse, ou noir sur les RX-7
+    let shell = if matches!(model, 7 | 8) { ([0.035; 3], PLASTIC) } else { ([1.0; 3], PAINT) };
     // Le reste est dessiné ouvert, puis replié dans la carrosserie
     let open = |p: Vec3| turn(p, hinge, angle);
     let shut = |p: Vec3| turn(p, hinge, -angle);
@@ -205,7 +219,7 @@ pub fn fit(model: usize, vertices: &[Vertex], indices: &[u32], groups: &[(u32, i
         for j in 0..N {
             let (a, b) = (open(lid[j][i]), open(lid[j + 1][i]));
             let foot = |p: Vec3| vec3(p.x, (surface(p.x, p.z) - 0.05).min(p.y), p.z);
-            shape.quad([a, b, foot(b), foot(a)].map(shut), facing(vec3(out, 0.0, 0.0)), [1.0; 3], PAINT, true);
+            shape.quad([a, b, foot(b), foot(a)].map(shut), facing(vec3(out, 0.0, 0.0)), shell.0, shell.1, true);
         }
     }
     let edge: Vec<Vec3> = (0..=N).map(|i| open(lid[N][i])).collect();
@@ -214,7 +228,7 @@ pub fn fit(model: usize, vertices: &[Vertex], indices: &[u32], groups: &[(u32, i
     for s in edge.windows(2) {
         let [a, b] = [s[0], s[1]].map(|p| vec3(p.x, p.y, face));
         let foot = |p: Vec3| vec3(p.x, floor(p.x) - 0.05, face);
-        shape.quad([a, b, foot(b), foot(a)].map(shut), facing(Vec3::Z), [1.0; 3], PAINT, true);
+        shape.quad([a, b, foot(b), foot(a)].map(shut), facing(Vec3::Z), shell.0, shell.1, true);
     }
 
     // Optique : verre sur toute la face, lampes par-dessus

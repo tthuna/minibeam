@@ -1,6 +1,6 @@
 """Nissan Sil80 : caisse de 180SX, face avant de Silvia S13."""
 import car_parts as p
-from cars import nissan_180sx as base
+import sil80_base as base
 
 
 def nose(t, v, c):

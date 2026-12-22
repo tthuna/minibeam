@@ -134,7 +134,7 @@ const SOLID: &str = r#"
 struct Object {
     mvp: mat4x4f,
     model: mat4x4f,
-    opts: vec4f,                 // x : déformation active, y : frein, w : éclat des phares
+    opts: vec4f,                 // x : déformation active, y : frein, z : peinture réaliste, w : éclat des phares
     paint: vec4f,                // couleur, w : 1 pour une carrosserie
     hinge: vec4f,                // phares escamotables : charnière (y, z), angle, w : 1 pour percer la carrosserie
     hole: vec4f,                 // logement des phares escamotables : z puis |x|, minimum et maximum
@@ -151,13 +151,14 @@ struct Solid {
     @location(3) @interpolate(perspective, centroid) normal: vec3f,
     @location(4) @interpolate(perspective, centroid) uv: vec2f,
     @location(5) color: vec4f,   // couleur, puis identifiant de matière
+    @location(6) dark: f32,      // ombre des creux, calculée par build_cars.py
 }
 
 @vertex fn solid(v: Vertex) -> Solid {
     let raw = v.normal * 255.0;
     var p = v.pos;
     var n = (raw.xyz - 128.0) / 127.0;
-    if (object.hinge.z != 0.0 && raw.w > 0.5) {
+    if (object.hinge.z != 0.0 && raw.w > 254.5) {
         // Comme turn() dans lamps.rs
         let s = sin(object.hinge.z);
         let c = cos(object.hinge.z);
@@ -178,7 +179,7 @@ struct Solid {
         }
         p += sum / total;
     }
-    return Solid(object.mvp * vec4f(p, 1.0), (object.model * vec4f(p, 1.0)).xyz, p, local, (object.model * vec4f(n, 0.0)).xyz, v.uv, vec4f(v.color.rgb, v.color.a * 255.0));
+    return Solid(object.mvp * vec4f(p, 1.0), (object.model * vec4f(p, 1.0)).xyz, p, local, (object.model * vec4f(n, 0.0)).xyz, v.uv, vec4f(v.color.rgb, v.color.a * 255.0), select(raw.w / 240.0, 0.0, raw.w > 254.5));
 }
 "#;
 
@@ -245,9 +246,13 @@ fn hollow(v: Solid, alpha: f32) -> bool {
     else if (m == 4) {
         glow = v.color.rgb * linear(t.rgb) * 2.6;
         // Optique en relief d'une voiture : du verre, tant que les phares sont éteints
-        if (paint.a > 0.5) { glow *= mix(0.05, 1.5 * v.color.r, object.opts.w); albedo *= 0.55; f0 = vec3f(0.10); rough = 0.06; mirror = 1.0; }
+        if (paint.a > 0.5) {
+            // Clignotants des voitures refaites, orange ou sous les phares : ils ne s'allument pas avec eux
+            let idle = object.opts.z > 0.5 && (v.color.r - v.color.b > 0.3 || v.local.z > 1.5 && v.local.y < 0.14);
+            glow *= mix(0.05, 1.5 * v.color.r, select(object.opts.w, 0.0, idle)); albedo *= 0.55; f0 = vec3f(0.10); rough = 0.06; mirror = 1.0; }
     }
     else if (m == 8) {
+        if (object.opts.z > 0.5) { albedo *= 0.35; }    // en relief : la glace rouge posée devant ajoute déjà son éclat
         let third = abs(v.color.r - 0.5) < 0.02;        // troisième feu stop : au freinage seulement
         glow = vec3f(1.0, 0.03, 0.02) * select(select(mix(0.1, 0.8, object.opts.w), 0.1, third), 4.0, object.opts.y > 0.5);
     }
@@ -255,8 +260,18 @@ fn hollow(v: Solid, alpha: f32) -> bool {
     else if (m == 10) { rough = 0.5; mirror = 0.25; }
     else if (m == 11) { albedo = paint.rgb; rough = 0.04; mirror = 1.0; }
     else if (m == 12) { rough = 0.22; mirror = 0.9; }
+    else if (m == 16) {
+        rough = 0.06; mirror = 1.0; f0 = vec3f(0.06); albedo *= 0.7;
+        glow = albedo * 0.10;
+    }
+    // Réflecteur de phare fixe : il renvoie l'éclat de l'ampoule quand les phares sont allumés
+    if (object.opts.z > 0.5 && object.hinge.w < 0.5 && (m == 9 || m == 16) && v.local.z > 1.6 && v.local.y > 0.16 && abs(v.local.x) > 0.3 && v.color.r - v.color.b < 0.1) {
+        glow += v.color.rgb * vec3f(1.0, 0.95, 0.82) * 1.6 * object.opts.w;
+    }
     // Voiture : le dessous et les passages de roue reçoivent peu de ciel
     if (paint.a > 0.5) { ao = mix(0.35, 1.0, smoothstep(-0.36, 0.25, v.local.y)); }
+    ao *= 1.0 - v.dark;
+    let varnish = object.opts.z > 0.5 && (m == 11 || m == 1 && t.a > 0.9);
 
     let leaves = m == 5;
     let sun = view.sun.xyz;
@@ -269,9 +284,40 @@ fn hollow(v: Solid, alpha: f32) -> bool {
     let nv = max(dot(n, toEye), 0.0);
     let fresnel = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0) * (1.0 - rough * 0.8);
     let power = mix(900.0, 12.0, sqrt(rough));
-    if (!leaves) { c += sunColor() * lit * ndl * fresnel * pow(max(dot(n, h), 0.0), power) * (power + 8.0) / 26.0; }
+    // Les picots d'une optique renverraient chacun le soleil : elle paraîtrait allumée
+    let spark = select(1.0, 0.08, m == 16);
+    if (!leaves) { c += spark * sunColor() * lit * ndl * fresnel * pow(max(dot(n, h), 0.0), power) * (power + 8.0) / 26.0; }
+    if (varnish) {
+        // Paillettes sous le vernis : large halo de la couleur de la peinture, et ciel flou renvoyé par la base
+        let base = albedo * 0.55 + 0.012;
+        c += sunColor() * lit * ndl * base * pow(max(dot(n, h), 0.0), 26.0) * 1.3;
+        c += env(reflect(-toEye, n), 5.5) * base * (0.35 + 0.65 * nv) * ao * 0.45;
+    }
     if (mirror > 0.0) { c += env(reflect(-toEye, n), 0.5 + rough * 8.0) * fresnel * mirror * mix(0.5, 1.0, ao); }
     return vec4f(finish(c + glow, v.world), 1.0 / v.at.w); // alpha : profondeur en mètres
+}
+
+// Pièces transparentes des voitures, posées sur l'image déjà dessinée ; alpha : part de l'image cachée
+@fragment fn glazing(v: Solid) -> @location(0) vec4f {
+    let toEye = normalize(view.eye.xyz - v.world);
+    var n = normalize(v.normal);
+    let a = cross(dpdy(v.local), dpdx(v.local));
+    let b = cross(dpdy(v.bent), dpdx(v.bent));
+    if (dot(a, a) > 1e-20 && dot(b, b) > 1e-20) { n = normalize(n + (object.model * vec4f(normalize(b) - normalize(a), 0.0)).xyz * 0.9); }
+    let inside = dot(n, toEye) < 0.0;
+    if (inside) { n = -n; }
+    let tint = v.color.rgb;
+    let vivid = max(tint.r, max(tint.g, tint.b)) - min(tint.r, min(tint.g, tint.b));
+    // Vitre teintée, ou verre d'optique : incolore il montre le réflecteur, coloré il le voile
+    let veil = select(0.05 + 0.75 * vivid, 0.36, i32(v.color.a + 0.5) == 13);
+    let fresnel = 0.05 + 0.95 * pow(1.0 - max(dot(n, toEye), 0.0), 5.0);
+    let h = normalize(toEye + view.sun.xyz);
+    let lit = shadow(v.world, n);
+    var c = env(reflect(-toEye, n), 0.5) * fresnel * select(1.0, 0.25, inside) * (1.0 - v.dark);
+    c += sunColor() * lit * max(dot(n, view.sun.xyz), 0.0) * fresnel * pow(max(dot(n, h), 0.0), 700.0) * 27.0;
+    c += tint * veil * (ambient(n) + sunColor() * lit * 0.3);
+    let hidden = 1.0 - (1.0 - veil) * (1.0 - fresnel);
+    return vec4f(finish(c, v.world), hidden);
 }
 "#;
 
