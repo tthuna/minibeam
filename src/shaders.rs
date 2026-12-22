@@ -324,6 +324,8 @@ fn alongNear(q: vec2f) -> vec4f {
     let p = vec2i(floor(q));
     return blend(alongAt(p), alongAt(p + vec2i(1, 0)), alongAt(p + vec2i(0, 1)), alongAt(p + vec2i(1, 1)), fract(q));
 }
+// Lecture permise sous condition : les dérivées, qui n'y existent pas, sont données
+fn sampled(t: texture_2d<f32>, at: vec2f, scale: f32, dx: vec2f, dy: vec2f) -> vec4f { return textureSampleGrad(t, tiled, at / scale, dx / scale, dy / scale); }
 fn band(x: f32, a: f32, b: f32, w: f32) -> f32 { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
 // Reste toujours positif, même pour un nombre négatif
 fn wrap(x: f32, m: f32) -> f32 { return x - m * floor(x / m); }
@@ -335,44 +337,67 @@ fn wrap(x: f32, m: f32) -> f32 { return x - m * floor(x / m); }
     let montane = select(0.0, 1.0, map.w == 1.0);
     let motorway = select(0.0, 1.0, map.w == 2.0);
     var n = normalize(v.normal);
-    let grain = textureSample(grassTex, tiled, xz / 37.0).g;       // variations à grande échelle
-    let blotch = textureSample(grassTex, tiled, xz / 61.0).g;
-
-    // Herbe : deux échelles mêlées pour casser la répétition
+    let dx = dpdx(xz);
+    let dy = dpdy(xz);
+    let away = length(view.eye.xyz - world);
+    let px = max(away * 0.0012, 0.01);
+    let near = exp(-away / 70.0);
+    let relief = near > 0.01;                         // au-delà de 320 m, le grain du sol ne se voit plus
+    let inside = abs(xz.x) < map.x && abs(xz.y) < map.y;
     let g1 = textureSample(grassTex, tiled, xz / 2.3).rgb;
-    let g2 = textureSample(grassTex, tiled, xz.yx / 9.1).rgb;
-    let lum = dot(mix(g1, g2, 0.4), vec3f(0.35, 0.5, 0.15));
-    var albedo = mix(vec3f(0.012, 0.030, 0.006), vec3f(0.085, 0.125, 0.030), smoothstep(0.2, 0.75, lum));
-    albedo *= 0.75 + 0.75 * grain;
-    albedo = mix(albedo, albedo * vec3f(1.35, 1.12, 0.8), smoothstep(0.5, 0.75, textureSample(grassTex, tiled, xz / 143.0).r));
-    var bump = textureSample(grassNormal, tiled, xz / 2.3).xyz;
-    let gravelC = linear(textureSample(gravelTex, tiled, xz / 2.0).rgb);
-    let gravelN = textureSample(gravelNormal, tiled, xz / 2.0).xyz;
-    let tarC = linear(textureSample(asphaltTex, tiled, xz / 2.7).rgb);
-    let tarN = textureSample(asphaltNormal, tiled, xz / 2.7).xyz;
+
+    // Nature du sol d'abord : seuls les matériaux présents sont ensuite calculés
+    var s = vec4f(64.0, 8.0, 8.0, 0.0);
+    let q = xz + map.xy - 0.5;
+    if (inside) {
+        s = surfaceAt(vec2i(floor(q)));
+        // Loin de tout bord, les quatre pixels voisins donneraient le même sol
+        if (s.x < max(px, 3.0) + 3.0 || min(s.y, s.z) < 3.0) { s = surfaceNear(q); }
+    }
+    let ragged = (g1.g - 0.35) * 0.5;                 // bord irrégulier des matériaux
+    let gravel = 1.0 - smoothstep(-0.15, 0.15, s.z + ragged);
+    let road = 1.0 - smoothstep(-0.12, 0.12, s.y + ragged * 0.5);
+    let course = 1.0 - smoothstep(-px, px, s.x);
+    var hard = max(road, course);
+    let bare = montane * (1.0 - smoothstep(0.80, 0.90, n.y + (g1.g - 0.35) * 0.12));
+
+    let grain = sampled(grassTex, xz, 37.0, dx, dy).g; // variations à grande échelle
+    var albedo = vec3f(0.0);
+    var bump = vec3f(0.5, 0.5, 1.0);
+    var gravelC = vec3f(0.0);
+    var gravelN = bump;
+    var tarC = vec3f(0.0);
+    var blotch = 0.0;
     var bumpiness = 0.9;
     var gloss = 0.0;
+    if (hard < 1.0 && gravel < 1.0) {
+        // Herbe : deux échelles mêlées pour casser la répétition
+        let g2 = sampled(grassTex, xz.yx, 9.1, dx.yx, dy.yx).rgb;
+        let lum = dot(mix(g1, g2, 0.4), vec3f(0.35, 0.5, 0.15));
+        albedo = mix(vec3f(0.012, 0.030, 0.006), vec3f(0.085, 0.125, 0.030), smoothstep(0.2, 0.75, lum));
+        albedo *= 0.75 + 0.75 * grain;
+        albedo = mix(albedo, albedo * vec3f(1.35, 1.12, 0.8), smoothstep(0.5, 0.75, sampled(grassTex, xz, 143.0, dx, dy).r));
+        if (relief) { bump = sampled(grassNormal, xz, 2.3, dx, dy).xyz; }
+    }
+    if (hard < 1.0 && max(gravel, bare) > 0.0) {
+        gravelC = linear(sampled(gravelTex, xz, 2.0, dx, dy).rgb);
+        if (relief) { gravelN = sampled(gravelNormal, xz, 2.0, dx, dy).xyz; }
+    }
     // Au col : sous-bois plus sombre, et terre à nu dans les pentes raides
     albedo *= mix(1.0, 0.72, montane);
-    let bare = montane * (1.0 - smoothstep(0.80, 0.90, n.y + (g1.g - 0.35) * 0.12));
     albedo = mix(albedo, gravelC * vec3f(0.26, 0.20, 0.14), bare);
     bump = mix(bump, gravelN, bare);
 
-    if (abs(xz.x) < map.x && abs(xz.y) < map.y) {
-        let q = xz + map.xy - 0.5;
-        let s = surfaceNear(q);
-        let ragged = (g1.g - 0.35) * 0.5;             // bord irrégulier des matériaux
-        let px = max(length(view.eye.xyz - world) * 0.0012, 0.01);
-
-        let gravel = 1.0 - smoothstep(-0.15, 0.15, s.z + ragged);
+    if (inside) {
         albedo = mix(albedo, gravelC * vec3f(0.55, 0.48, 0.38) * (0.75 + 0.5 * grain), gravel);
         bump = mix(bump, gravelN, gravel);
 
+        if (hard > 0.0 || s.x < 3.0) {
+            blotch = sampled(grassTex, xz, 61.0, dx, dy).g;
+            tarC = linear(sampled(asphaltTex, xz, 2.7, dx, dy).rgb);
+        }
         var tar = vec3f(dot(tarC, vec3f(0.33))) * vec3f(1.0, 1.0, 1.03);
         tar = (0.042 + tar * 3.0) * (0.5 + 0.95 * blotch);
-        let road = 1.0 - smoothstep(-0.12, 0.12, s.y + ragged * 0.5);
-        let course = 1.0 - smoothstep(-px, px, s.x);
-        var hard = max(road, course);
         albedo = mix(albedo, tar * 1.25, road);
 
         if (s.x < 3.0) {
@@ -416,11 +441,10 @@ fn wrap(x: f32, m: f32) -> f32 { return x - m * floor(x / m); }
             n = normalize(n + vec3f(sin((xz.x + xz.y) * 10.5) * 0.12 * kerb, 0.0, 0.0));
             hard = max(hard, kerb);
         }
-        bump = mix(bump, tarN, hard);
+        if (relief && hard > 0.0) { bump = mix(bump, sampled(asphaltNormal, xz, 2.7, dx, dy).xyz, hard); }
         bumpiness = mix(bumpiness, 0.5, hard);
     }
-    let close = exp(-length(view.eye.xyz - world) / 70.0);
-    bump = (bump * 2.0 - 1.0) * bumpiness * close;
+    bump = (bump * 2.0 - 1.0) * bumpiness * select(0.0, near, relief);
     n = normalize(n + vec3f(bump.x, 0.0, -bump.y));
 
     var ao = 1.0;
@@ -440,7 +464,7 @@ fn wrap(x: f32, m: f32) -> f32 { return x - m * floor(x / m); }
     let toEye = normalize(view.eye.xyz - world);
     let fres = pow(1.0 - max(dot(n, toEye), 0.0), 5.0);
     c += sunColor() * lit * gloss * (0.03 + 0.25 * fres) * pow(max(dot(n, normalize(toEye + view.sun.xyz)), 0.0), 24.0);
-    c += env(reflect(-toEye, n), 6.0) * fres * 0.25 * gloss * ao;
+    if (gloss > 0.0) { c += env(reflect(-toEye, n), 6.0) * fres * 0.25 * gloss * ao; }
     return vec4f(finish(c, world), 1.0 / v.at.w);
 }
 "#;
@@ -580,7 +604,8 @@ fn onCar(p: vec3f) -> bool {
             m *= min(1.0, 0.035 / max(length(m), 1e-6));
             let noise = fract(52.9829189 * fract(dot(v.at.xy, vec2f(0.06711056, 0.00583715)))) - 0.5;
             var total = 1.0;
-            for (var i = 0; i < 9; i++) {
+            let still = length(m * vec2f(textureDimensions(scene))) < 0.75;   // moins d'un pixel : rien à flouter
+            for (var i = 0; i < 9 && !still; i++) {
                 let uv = clamp(v.uv + m * ((f32(i) + 0.5 + noise) / 9.0 - 0.5), vec2f(0.0), vec2f(1.0));
                 let q = pick(scene, uv);
                 if (onCar(post.eye.xyz + dir(uv) * q.a)) { continue; }
@@ -590,7 +615,7 @@ fn onCar(p: vec3f) -> bool {
             c /= total;
         }
     }
-    if (post.opts.x > 0.5) {
+    if (post.opts.x > 0.5 && s.a < 70.0) {            // au-delà de 60 m, l'occlusion est nulle
         // Le bruit a un motif d'environ 4 x 4 pixels : on le lisse sans franchir les bords
         let t = 1.0 / vec2f(textureDimensions(aomap));
         var sum = 0.0;

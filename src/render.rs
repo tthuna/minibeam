@@ -6,7 +6,7 @@ use crate::physics::{center, node, forward, rest_nodes, wheel_frame, Look, NODES
 use crate::props::{Spot, KINDS};
 use crate::shaders;
 use crate::track::{self, Track, BLOCK, COLUMNS, MAPS, TILE};
-use glam::{vec3, vec4, IVec3, Mat3, Mat4, Vec2, Vec3, Vec3Swizzles, Vec4};
+use glam::{vec3, vec4, IVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -238,8 +238,8 @@ struct Mesh {
     indices: wgpu::Buffer,
     /// (texture, premier indice, nombre d'indices)
     groups: Vec<(u32, i32, i32)>,
-    /// Cercle (x, z, rayon) qui contient chaque groupe ; vide, tout est toujours dessiné.
-    areas: Vec<Vec3>,
+    /// Boîte (coin bas, coin haut) qui contient chaque groupe ; vide, tout est toujours dessiné.
+    areas: Vec<(Vec3, Vec3)>,
 }
 
 /// Ce qui change d'un circuit à l'autre.
@@ -404,7 +404,7 @@ impl ViewPipelines {
         ViewPipelines {
             object: pipeline(gpu, Recipe { module: &shaders.object, stages: ("solid", "surface"), layouts: &objects, mesh: true, color: opaque(), samples, depth: near() }),
             terrain: pipeline(gpu, Recipe { module: &shaders.terrain, stages: ("solid", "terrain"), layouts: &ground, mesh: true, color: opaque(), samples, depth: near() }),
-            sky: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("dome", "sky"), layouts: &[&l.view], mesh: false, color: opaque(), samples, depth: depth(false, Always, Default::default()) }),
+            sky: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("dome", "sky"), layouts: &[&l.view], mesh: false, color: opaque(), samples, depth: depth(false, LessEqual, Default::default()) }),
             // Les bouffées de fumée sont masquées par le décor, mais ne se masquent pas entre elles.
             sprite: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("puff", "sprite"), layouts: &[&l.view], mesh: true, color: veil, samples, depth: depth(false, LessEqual, Default::default()) }),
         }
@@ -522,26 +522,41 @@ fn read_mesh(b: &[u8]) -> (Vec<Vertex>, Vec<u32>, Groups) {
 /// Décor calculé : des quadrilatères rangés par texture.
 fn decor_mesh(gpu: &Gpu, decor: &crate::touge::Decor) -> Mesh {
     let (mut v, mut idx, mut groups) = (Vec::new(), Vec::<u32>::new(), Vec::new());
-    let mut areas = Vec::new();
     for (texture, quads) in &decor.groups {
-        // Rangé par zones de 300 m, pour ne dessiner que celles qui sont en vue
-        let mut zones = std::collections::BTreeMap::<(i32, i32), Vec<&[Vertex]>>::new();
-        for q in quads.chunks_exact(4) {
-            zones.entry(((q[0].pos.x / 300.0).floor() as i32, (q[0].pos.z / 300.0).floor() as i32)).or_default().push(q);
+        let (first, base) = (idx.len() as i32, v.len() as u32);
+        v.extend_from_slice(quads);
+        idx.extend((0..quads.len() as u32 / 4).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| base + q * 4 + k)));
+        groups.push((*texture, first, idx.len() as i32 - first));
+    }
+    upload_zones(gpu, &v, &idx, &groups)
+}
+
+/// Range les triangles de chaque groupe par zones de 300 m, pour ne dessiner que celles qui sont en vue.
+fn upload_zones(gpu: &Gpu, v: &[Vertex], idx: &[u32], groups: &Groups) -> Mesh {
+    let (mut sorted, mut zoned, mut areas) = (Vec::with_capacity(idx.len()), Vec::new(), Vec::new());
+    for &(texture, first, count) in groups {
+        let mut zones = std::collections::BTreeMap::<(i32, i32), Vec<u32>>::new();
+        for t in idx[first as usize..(first + count) as usize].chunks_exact(3) {
+            let p = v[t[0] as usize].pos;
+            zones.entry(((p.x / 300.0).floor() as i32, (p.z / 300.0).floor() as i32)).or_default().extend(t);
         }
         for zone in zones.values() {
-            let (first, base) = (idx.len() as i32, v.len() as u32);
-            let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
-            for p in zone.iter().flat_map(|q| q.iter()) {
-                (low, high) = (low.min(p.pos.xz()), high.max(p.pos.xz()));
-                v.push(*p);
-            }
-            idx.extend((0..zone.len() as u32).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| base + q * 4 + k)));
-            groups.push((*texture, first, idx.len() as i32 - first));
-            areas.push(((low + high) * 0.5).extend((high - low).length() * 0.5));
+            let corners = zone.iter().map(|i| v[*i as usize].pos);
+            areas.push(corners.fold((Vec3::MAX, Vec3::MIN), |(low, high), p| (low.min(p), high.max(p))));
+            zoned.push((texture, sorted.len() as i32, zone.len() as i32));
+            sorted.extend(zone);
         }
     }
-    Mesh { areas, ..upload(gpu, &v, &idx, groups) }
+    Mesh { areas, ..upload(gpu, v, &sorted, zoned) }
+}
+
+/// Faux quand la boîte est tout entière d'un même côté hors du volume montré par `view`.
+fn in_view(view: &Mat4, &(low, high): &(Vec3, Vec3)) -> bool {
+    let w = view.row(3);
+    (0..3).flat_map(|i| [w + view.row(i), w - view.row(i)]).all(|side| {
+        let n = side.truncate();
+        n.dot(Vec3::select(n.cmpgt(Vec3::ZERO), high, low)) + side.w >= 0.0
+    })
 }
 
 fn terrain_mesh(gpu: &Gpu, track: &Track) -> Mesh {
@@ -589,7 +604,7 @@ fn terrain_mesh(gpu: &Gpu, track: &Track) -> Mesh {
         .chain((1..w).rev().map(|i| (i, h - 1)))
         .chain((1..h).rev().map(|j| (0, j)))
         .collect();
-    let base = v.len() as u32;
+    let (base, inside) = (v.len() as u32, idx.len() as i32);
     for &(i, j) in &border {
         let p = track.point(i, j);
         let out = vec3(p.x, 0.0, p.z).normalize() * 3000.0;
@@ -601,8 +616,9 @@ fn terrain_mesh(gpu: &Gpu, track: &Track) -> Mesh {
         let (a, b) = (base + k * 2, base + (k + 1) % n * 2);
         idx.extend([a, b, b + 1, a, b + 1, a + 1]);
     }
+    // La campagne à part : ses longs triangles gonfleraient les zones du circuit
     let count = idx.len() as i32;
-    upload(gpu, &v, &idx, vec![(0, 0, count)])
+    upload_zones(gpu, &v, &idx, &vec![(0, 0, inside), (0, inside, count - inside)])
 }
 
 /// Repère rigide d'une voiture (cabine, peu déformable) : modèle vers monde.
@@ -732,7 +748,10 @@ impl Renderer {
         Place {
             scenery: match &track.decor {
                 Some(decor) => decor_mesh(gpu, decor),
-                None => load_mesh(gpu, asset!("models/scenery.mesh")),
+                None => {
+                    let (v, i, groups) = read_mesh(asset!("models/scenery.mesh"));
+                    upload_zones(gpu, &v, &i, &groups)
+                }
             },
             terrain: terrain_mesh(gpu, track),
             ground: (uniforms, ground),
@@ -843,7 +862,7 @@ impl Renderer {
             gpu.queue.write_buffer(&self.sprites.0, ((2 - slot) * MAX_SPRITES * 4 * size_of::<Vertex>()) as u64, bytes(&sprites));
             let calls = self.calls(&mut data, cars, place, view, camera, false);
             let ground = push(&mut data, ObjectUniforms { mvp: camera, ..still() });
-            lists.push((slot, calls, ground, sprites.len() as u32 / 4 * 6));
+            lists.push((slot, calls, ground, camera, sprites.len() as u32 / 4 * 6));
         }
         let (uniforms, _) = self.view(cars, scene, (camera, rays, light), sun);
         gpu.queue.write_buffer(&self.views[0], 0, bytes(&[uniforms]));
@@ -880,7 +899,7 @@ impl Renderer {
             draw_calls(&mut p, objects, &shadows);
         }
         let far = |r| Some(wgpu::Color { r, g: 0.0, b: 0.0, a: 5000.0 });
-        for (slot, calls, ground, sprites) in &lists {
+        for (slot, calls, ground, camera, sprites) in &lists {
             let (colors, depth, pipelines) = match slot {
                 1 => ([color(&self.mirror_image, None, far(0.0))], &self.mirror_depth, &self.mirror_pipelines),
                 _ => {
@@ -893,10 +912,6 @@ impl Renderer {
             };
             let mut p = encoder.begin_render_pass(&pass(&colors, Some(depth)));
             p.set_bind_group(0, &view_group(*slot), &[]);
-            if !scene.garage {
-                p.set_pipeline(&pipelines.sky);
-                p.draw(0..3, 0..1);
-            }
             p.set_pipeline(&pipelines.object);
             draw_calls(&mut p, objects, calls);
             if let Some(place) = place {
@@ -905,7 +920,13 @@ impl Renderer {
                 p.set_bind_group(2, &place.ground.1, &[]);
                 p.set_vertex_buffer(0, place.terrain.vertices.slice(..));
                 p.set_index_buffer(place.terrain.indices.slice(..), wgpu::IndexFormat::Uint32);
-                p.draw_indexed(0..place.terrain.groups[0].2 as u32, 0, 0..1);
+                for k in visible(&place.terrain, camera) {
+                    let (_, first, count) = place.terrain.groups[k];
+                    p.draw_indexed(first as u32..(first + count) as u32, 0, 0..1);
+                }
+                // Le ciel après le décor : il n'est calculé que là où il se voit.
+                p.set_pipeline(&pipelines.sky);
+                p.draw(0..3, 0..1);
             }
             if *sprites > 0 {
                 p.set_pipeline(&pipelines.sprite);
@@ -982,15 +1003,9 @@ impl Renderer {
         let scenery = |t: u32| &self.scenery_textures[t as usize];
         // Dans le garage, le plafond cacherait la lumière.
         if let Some(place) = place {
-            // Zones hors de la carte d'ombre, derrière la caméra ou perdues dans la brume
-            let (eye, ahead) = (scene.eye.xz(), (scene.target - scene.eye).xz().normalize_or_zero());
-            let seen = |a: &Vec3| {
-                let d = a.xy() - eye;
-                if shadow { d.length() < a.z + SHADOW_REACH * 2.5 } else { d.length() < a.z + 4000.0 && d.dot(ahead) > -a.z - 20.0 }
-            };
-            add(&mut calls, &place.scenery, push(data, fixed), scenery, seen);
+            add(&mut calls, &place.scenery, push(data, fixed), scenery, &base);
         } else if !shadow {
-            add(&mut calls, &self.garage, push(data, fixed), scenery, |_| true);
+            add(&mut calls, &self.garage, push(data, fixed), scenery, &base);
         }
         let ahead = (scene.target - scene.eye).normalize_or_zero();
         for prop in scene.props {
@@ -1000,7 +1015,7 @@ impl Renderer {
                 continue;
             }
             let model = Mat4::from_rotation_translation(prop.home.rot, prop.home.pos);
-            add(&mut calls, &self.props[prop.kind.index()], push(data, ObjectUniforms { mvp: base * model, model, ..fixed }), scenery, |_| true);
+            add(&mut calls, &self.props[prop.kind.index()], push(data, ObjectUniforms { mvp: base * model, model, ..fixed }), scenery, &(base * model));
         }
         for (id, car) in scene.cars.iter().enumerate() {
             if scene.hidden == Some(id) && !shadow {
@@ -1026,10 +1041,10 @@ impl Renderer {
                 uniforms.hinge = vec4(b.hinge.x, b.hinge.y, 0.0, 1.0);
                 uniforms.hole = Vec4::from_array(b.rect);
             }
-            add(&mut calls, mesh, push(data, uniforms), skin, |_| true);
+            add(&mut calls, mesh, push(data, uniforms), skin, &base);
             if let Some((b, blocks)) = lifted {
                 uniforms.hinge = vec4(b.hinge.x, b.hinge.y, b.angle * raised, 0.0);
-                add(&mut calls, blocks, push(data, uniforms), skin, |_| true);
+                add(&mut calls, blocks, push(data, uniforms), skin, &base);
             }
 
             let rim = &self.rims[car.look.wheels as usize % self.rims.len()];
@@ -1040,7 +1055,7 @@ impl Renderer {
                 let out = if wheel % 2 == 1 { left } else { -left };
                 let y = up * cos + fwd * sin;
                 let model = Mat4::from_translation(car.points[NODES + wheel]) * Mat4::from_mat3(Mat3::from_cols(out, y, out.cross(y)));
-                add(&mut calls, rim, push(data, ObjectUniforms { mvp: base * model, model, ..fixed }), |_| &self.white, |_| true);
+                add(&mut calls, rim, push(data, ObjectUniforms { mvp: base * model, model, ..fixed }), |_| &self.white, &base);
             }
         }
         calls
@@ -1076,11 +1091,37 @@ fn object_buffer(gpu: &Gpu, layouts: &Layouts, count: usize) -> (wgpu::Buffer, w
     (buffer, binding)
 }
 
-/// Ajoute les morceaux visibles d'un modèle ; `texture` : image de chaque groupe.
-fn add<'a>(calls: &mut Vec<Call<'a>>, mesh: &'a Mesh, offset: u32, texture: impl Fn(u32) -> &'a wgpu::BindGroup, seen: impl Fn(&Vec3) -> bool) {
-    for (k, &(t, first, count)) in mesh.groups.iter().enumerate() {
-        if mesh.areas.get(k).is_none_or(&seen) {
-            calls.push(Call { mesh, range: first as u32..(first + count) as u32, texture: texture(t), offset });
+/// Morceaux d'un modèle visibles par `view`, qui va de son repère à l'image.
+fn visible(mesh: &Mesh, view: &Mat4) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..mesh.groups.len()).filter(|k| mesh.areas.get(*k).is_none_or(|a| in_view(view, a))).collect();
+    if !mesh.areas.is_empty() {
+        // Du plus proche au plus lointain : ce qui est caché n'est pas calculé.
+        // Texture par texture : au loin, une fenêtre ne l'emporte sur son mur que dessinée après lui.
+        let depth = |k: &usize| view.row(3).dot(((mesh.areas[*k].0 + mesh.areas[*k].1) * 0.5).extend(1.0));
+        for run in order.chunk_by_mut(|a, b| mesh.groups[*a].0 == mesh.groups[*b].0) {
+            run.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
         }
+    }
+    order
+}
+
+/// Ajoute les morceaux visibles d'un modèle ; `texture` : image de chaque groupe.
+fn add<'a>(calls: &mut Vec<Call<'a>>, mesh: &'a Mesh, offset: u32, texture: impl Fn(u32) -> &'a wgpu::BindGroup, view: &Mat4) {
+    for (t, first, count) in visible(mesh, view).into_iter().map(|k| mesh.groups[k]) {
+        calls.push(Call { mesh, range: first as u32..(first + count) as u32, texture: texture(t), offset });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_boxes_out_of_view_are_skipped() {
+        let view = Mat4::perspective_rh(1.0, 1.5, 0.15, 5000.0) * Mat4::look_at_rh(Vec3::ZERO, Vec3::Z, Vec3::Y);
+        let seen = |x: f32, y: f32, z: f32, r: f32| in_view(&view, &(vec3(x - r, y - r, z - r), vec3(x + r, y + r, z + r)));
+        assert!(seen(0.0, 0.0, 50.0, 1.0) && seen(0.0, 0.0, 0.0, 300.0)); // devant, puis autour de l'œil
+        assert!(seen(50.0, 0.0, 50.0, 20.0) && !seen(90.0, 0.0, 50.0, 20.0)); // à cheval sur le bord, puis dehors
+        assert!(!seen(0.0, 0.0, -50.0, 10.0) && !seen(0.0, 90.0, 50.0, 20.0) && !seen(0.0, 0.0, 6000.0, 10.0));
     }
 }
