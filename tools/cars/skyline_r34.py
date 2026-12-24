@@ -101,7 +101,7 @@ LAME = [  # lame avant : bas du bouclier, puis bord bas de la lame
 CUIR, DRAP, CIEL = (.036, .038, .042), (.075, .082, .092), (.42, .42, .41)
 SOL = [(0, .74), (.40, .74), (.62, .64), (.69, .34), (.69, -.86), (.56, -.91), (.56, -1.08), (0, -1.08)]  # cuve de l'habitacle, (x, z)
 AMENAGEMENT = dict(
-    wide=.668, lip=.40, hood=.040, mid=.034, color=(.026, .027, .030), dials=((.056, .049, 2.3), (-.056, .049, 2.7), (.128, .026, 1.3), (-.128, .026, 1.9)), vents=(-.60, .60, -.058, .058),
+    wide=.668, lip=.40, hood=.040, mid=.034, color=(.026, .027, .030), dials=((.053, .049, "regime"), (-.053, .049, "vitesse"), (.135, .029, "turbo"), (-.131, .024, "temp")), vents=(-.60, .60, -.058, .058),
     seat=(.425, -.42), wheel=(.835, .205), spokes=((.12, .046), (np.pi - .12, .046), (-np.pi / 2, .040)), side=.69, leather=CUIR, cloth=DRAP, liner=CIEL, bolster=.052, back=.61, arm=.655,
     anchor=(.628, 1.120, -.590), bench=(.465, -1.000), bench_top=.975, visor=(.33, 1.268, .165), mirror=(0, 1.236, .235), tunnel=.485, knob=(.62, .63, .65), screen=(.45, .16, .04),
     ground=.224, floor=((-.92, .92, lambda z: .765), (.92, 1.68, lambda z: .355), (-1.68, -.92, lambda z: .355), (1.68, 1.96, lambda z: .70 * SHELL.narrow(z, .27)), (-2.02, -1.68, lambda z: .72 * SHELL.narrow(z, .33))),

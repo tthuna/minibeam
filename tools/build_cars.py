@@ -23,8 +23,12 @@ LEN, TALL, WIDE = 4.5, 1.5, 1.8
 CARTEX, CLEAR, PLAIN = 100, 101, 2  # groupes : carrosserie, pièces transparentes, reste
 # Matières du shader : voir le fragment shader de render.rs
 BODY, METAL, RUBBER, GLOW, GLASS, CHROME, PLASTIC, PAINT, BRAKE = 1, 2, 3, 4, 6, 9, 10, 11, 8
+# Pièces mobiles de l'habitacle, chacune dans son groupe, dessinées à leur place du moment (Moving dans render.rs)
+MOVING = {"volant": 110, "vitesse": 111, "regime": 112, "turbo": 113, "retro": 114}
 # Transparentes : vitre teintée, verre de phare ou de feu. Opaques : tissu et garnitures de l'habitacle, plastique coloré brillant.
-VITRE, VERRE, HABITACLE, OPTIQUE = 13, 14, 15, 16
+VITRE, VERRE, HABITACLE, OPTIQUE, CADRAN = 13, 14, 15, 16, 17
+# Par pièce mobile : pivot (y depuis le sol), axe vers le conducteur, début et fin d'échelle, course en radians
+MOBILES = {}
 
 to_bl = lambda p: (p[0], -p[2], p[1])
 from_bl = lambda p: (p[0], p[2], -p[1])
@@ -384,15 +388,34 @@ def creases(p, n, lift):
     return np.clip(out / len(k), 0, 1)
 
 
+def part_of(ob):
+    """Pièce mobile à laquelle appartient un objet, ou None."""
+    part = ob.get("mobile") or ("volant" if ob.name.startswith("volant") else "retro" if ob.name.startswith("retro_int_glace") else None)
+    return part if part in MOBILES else None
+
+
 def export(name, shaded=False):
     """shaded : calcule aussi l'ombre des creux, pour les voitures refaites et leurs jantes."""
     out, rows = Mesh(), []
+    for ob in bpy.context.scene.objects:
+        if ob.name.startswith("retro_int_glace"):
+            MOBILES["retro"] = [0, RIDE, 0, 0, 0, 1, 0, 0, 0]
+    for part, (x, y, z, *axis, low, high, sweep) in MOBILES.items():
+        # Premier triangle du groupe, plat donc invisible : pivot et échelle, puis axe et course
+        c = np.array([x, y - RIDE, z])
+        tip = c + np.array(axis) * .1
+        out.tri(MOVING[part], (c, tip, tip), [(0, 0, 1)] * 3, [(low, high), (sweep, 0), (sweep, 0)], (0, 0, 0), PLASTIC)
     for ob in bpy.context.scene.objects:
         if ob.type != "MESH":
             continue
         me = ob.data
         me.calc_loop_triangles()
         normals = me.corner_normals
+        part = part_of(ob)
+        if part == "retro":  # image du rétroviseur, retournée comme dans une glace et sans l'étirer
+            q = np.array([from_bl(v.co) for v in me.vertices])
+            mid, half = (q.min(0) + q.max(0)) / 2, (q.max(0) - q.min(0)) / 2
+            tall = max(half[1], half[0] * 324 / 1290)
         for t in me.loop_triangles:
             p = [from_bl(me.vertices[v].co) for v in t.vertices]
             n = [from_bl(normals[l].vector) for l in t.loops]
@@ -410,7 +433,9 @@ def export(name, shaded=False):
                 else:
                     f = body_uv(c, fn)
                     uv = [f(q[0], q[1] + RIDE, q[2]) for q in p]
-            rows.append((CARTEX if mat == BODY else CLEAR if mat in (VITRE, VERRE) else PLAIN, p, n, uv, color, mat))
+            if part == "retro":
+                uv = [(.5 + (a[0] - mid[0]) / half[0] * .499, .5 - (a[1] - mid[1]) / tall * .499) for a in p]
+            rows.append((MOVING[part] if part else CARTEX if mat == BODY else CLEAR if mat in (VITRE, VERRE) else PLAIN, p, n, uv, color, mat))
     dark = np.zeros((len(rows), 3))
     if shaded:
         # Tôle : départ plus haut et lissage, sinon chaque baguette ou jonc sème des dents sombres sur ses voisins
@@ -508,6 +533,7 @@ folder, only = (args[0] if args else None), args[1:]
 cars = [a for a in only if not a.startswith("jante_")]
 for name, spec in (load(cars) if cars or not only else {}).items():
     reset()
+    MOBILES.clear()
     if "shape" in spec:  # voiture modélisée par son propre module
         spec["shape"](sys.modules[__name__])
     else:
@@ -518,6 +544,7 @@ for name, spec in (load(cars) if cars or not only else {}).items():
     if folder:
         preview(name, folder)
     bpy.ops.wm.save_as_mainfile(filepath=str(HERE / f"data/{name}.blend"))
+MOBILES.clear()
 for kind in [a[6:] for a in only if a.startswith("jante_")] if only else ("or", "argent", "blanc", "gtr", "noir", *rims.RIMS):
     reset()
     wheel(kind)

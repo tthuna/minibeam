@@ -129,6 +129,11 @@ const RIMS: [&[u8]; WHEELS.len()] = [
 pub const CAR_TEXTURE: u32 = 100;
 /// Groupe des vitres et des verres d'optique, dessinés par transparence (CLEAR dans build_cars.py).
 const CLEAR_PARTS: u32 = 101;
+/// Pièces mobiles de l'habitacle (MOVING dans build_cars.py) : volant, aiguilles de vitesse, de régime et de turbo, rétroviseur.
+const WHEEL: u32 = 110;
+const REAR_VIEW: u32 = 114;
+/// Distance au-delà de laquelle ces pièces ne se voient plus.
+const MOVING_REACH: f32 = 35.0;
 /// Voitures refaites en 0.5.4, avec habitacle : elles seules ont la peinture vernie.
 const VARNISHED: [u8; 7] = [4, 6, 7, 8, 10, 16, 17];
 
@@ -140,6 +145,10 @@ pub struct CarView {
     pub brake: bool,
     /// Avancement de l'allumage des phares, de 0 à 1.
     pub lights: f32,
+    /// Angle du volant, positif vers la gauche.
+    pub wheel: f32,
+    /// Valeurs des aiguilles : km/h, tr/min et bars.
+    pub dials: [f32; 3],
 }
 
 pub struct Scene<'a> {
@@ -148,6 +157,10 @@ pub struct Scene<'a> {
     pub eye: Vec3,
     pub target: Vec3,
     pub fov: f32,
+    /// Verticale de l'image : celle du monde, sauf à bord.
+    pub up: Vec3,
+    /// Voiture dans laquelle se trouve l'œil.
+    pub inside: Option<usize>,
     pub cars: &'a [CarView],
     /// Objets à renverser, à leur place du moment.
     pub props: &'a [Spot],
@@ -195,6 +208,9 @@ struct ObjectUniforms {
     paint: Vec4,
     hinge: Vec4,
     hole: Vec4,
+    /// Pièce mobile : point fixe et angle, puis axe ; axis.w : 1 vu de l'habitacle, 2 pour la glace du rétroviseur.
+    pivot: Vec4,
+    axis: Vec4,
     delta: [Vec4; NODES],
 }
 /// Écart entre deux objets dans leur tampon : multiple de 256, comme l'exigent les cartes graphiques.
@@ -271,6 +287,39 @@ struct CarModel {
     lamps: Fitted,
     /// Phares escamotables.
     blocks: Option<Mesh>,
+    moving: Vec<Moving>,
+}
+
+/// Pièce mobile de l'habitacle, tirée du premier triangle de son groupe.
+struct Moving {
+    group: u32,
+    range: std::ops::Range<u32>,
+    pivot: Vec3,
+    /// Vers le conducteur.
+    axis: Vec3,
+    /// Échelle du cadran, et course de l'aiguille en radians.
+    scale: (f32, f32),
+    sweep: f32,
+}
+
+impl Moving {
+    fn read(v: &[Vertex], i: &[u32], &(group, first, count): &(u32, i32, i32)) -> Self {
+        let [base, tip] = [0, 1].map(|k| &v[i[first as usize + k] as usize]);
+        let range = first as u32 + 3..(first + count) as u32;
+        Moving { group, range, pivot: base.pos, axis: (tip.pos - base.pos).normalize_or_zero(), scale: base.uv.into(), sweep: tip.uv.x }
+    }
+
+    fn angle(&self, car: &CarView) -> f32 {
+        match self.group {
+            WHEEL => car.wheel,
+            REAR_VIEW => 0.0,
+            dial => {
+                let (low, high) = self.scale;
+                // Vue du conducteur, l'aiguille tourne comme une montre
+                -self.sweep * ((car.dials[(dial - WHEEL - 1) as usize] - low) / (high - low)).clamp(0.0, 1.0)
+            }
+        }
+    }
 }
 
 /// Un morceau d'objet à dessiner : indices, texture, et place de ses réglages dans le tampon.
@@ -310,6 +359,8 @@ pub struct Renderer {
     /// Caméra de l'image précédente et position de l'œil, pour le flou de mouvement.
     last_camera: (Mat4, Vec3),
     mirror_image: wgpu::TextureView,
+    /// La même, à poser sur la glace du rétroviseur.
+    rear_view: wgpu::BindGroup,
     mirror_depth: wgpu::TextureView,
     /// Répété et net sur les surfaces rasantes ; borné ; comparaison de profondeur pour les ombres.
     samplers: [wgpu::Sampler; 3],
@@ -339,10 +390,12 @@ pub struct Renderer {
 
 /// Matrice de la caméra, et passage d'un coin d'écran à sa direction de vue.
 fn view_matrices(scene: &Scene, aspect: f32) -> (Mat4, Mat4) {
-    let projection = Mat4::perspective_rh(scene.fov, aspect, 0.15, 5000.0);
-    let camera = projection * Mat4::look_at_rh(scene.eye, scene.target, Vec3::Y);
+    // À bord, le volant et les montants sont tout près
+    let near = if scene.inside.is_some() { 0.10 } else { 0.15 };
+    let projection = Mat4::perspective_rh(scene.fov, aspect, near, 5000.0);
+    let camera = projection * Mat4::look_at_rh(scene.eye, scene.target, scene.up);
     let ahead = (scene.target - scene.eye).normalize_or_zero();
-    let right = ahead.cross(Vec3::Y).normalize_or_zero();
+    let right = ahead.cross(scene.up).normalize_or_zero();
     let tan = (scene.fov * 0.5).tan();
     (camera, Mat4::from_mat3(Mat3::from_cols(right * tan * aspect, right.cross(ahead) * tan, ahead)))
 }
@@ -643,7 +696,7 @@ fn terrain_mesh(gpu: &Gpu, track: &Track) -> Mesh {
 }
 
 /// Repère rigide d'une voiture (cabine, peu déformable) : modèle vers monde.
-fn car_frame(p: &[Vec3; POINTS], rest: &[Vec3; NODES]) -> Mat4 {
+pub fn car_frame(p: &[Vec3; POINTS], rest: &[Vec3; NODES]) -> Mat4 {
     const CABIN: std::ops::Range<usize> = 6..30;
     let mean = |v: &[Vec3]| v[CABIN].iter().copied().sum::<Vec3>() / CABIN.len() as f32;
     let f = forward(p);
@@ -694,7 +747,9 @@ impl Renderer {
         let blank = texture(&gpu, &[]);
         let quads: Vec<u32> = (0..MAX_SPRITES as u32).flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| q * 4 + k)).collect();
         let sprites = (gpu.empty_buffer(MAX_SPRITES * 4 * 2 * size_of::<Vertex>(), wgpu::BufferUsages::VERTEX), gpu.buffer(&quads, wgpu::BufferUsages::INDEX));
+        let mirror_image = gpu.target(MIRROR_SIZE, MIRROR, 1);
         Renderer {
+            rear_view: skin(&mirror_image),
             shadow_pipeline,
             mirror_pipelines: ViewPipelines::new(&gpu, &shaders, &layouts, MIRROR, 1),
             ao_pipeline: post("occlusion", HDR, 1),
@@ -703,7 +758,7 @@ impl Renderer {
             targets: None,
             graphics: PRESETS[2].1,
             last_camera: (Mat4::IDENTITY, Vec3::INFINITY),
-            mirror_image: gpu.target(MIRROR_SIZE, MIRROR, 1),
+            mirror_image,
             mirror_depth: gpu.target(MIRROR_SIZE, DEPTH, 1),
             samplers: [sampler(Repeat, 8, None), sampler(ClampToEdge, 1, None), sampler(ClampToEdge, 1, Some(wgpu::CompareFunction::LessEqual))],
             no_shadow: gpu.target((1, 1), DEPTH, 1),
@@ -733,14 +788,15 @@ impl Renderer {
         const MAX_LOADED: usize = 10;
         for model in wanted.iter().map(|c| c.look.model as usize % CARS.len()) {
             if self.cars[model].is_none() {
-                let (v, i, groups) = car_mesh(model);
+                let (v, i, mut groups) = car_mesh(model);
                 let lamps = lamps::fit(model, &v, &i, &groups);
                 let blocks = lamps.blocks.as_ref().map(|b| {
                     let (lid, all) = (b.lid as i32, b.indices.len() as i32);
                     upload(&self.gpu, &b.vertices, &b.indices, vec![(CAR_TEXTURE, 0, lid), (0, lid, all - lid)])
                 });
                 let body = group(&self.gpu, &self.layouts.texture, &[wgpu::BindingResource::TextureView(&texture(&self.gpu, CARS[model].1))]);
-                self.cars[model] = Some(CarModel { mesh: upload(&self.gpu, &v, &i, groups), body, lamps, blocks });
+                let moving = groups.extract_if(.., |g| (WHEEL..=REAR_VIEW).contains(&g.0)).map(|g| Moving::read(&v, &i, &g)).collect();
+                self.cars[model] = Some(CarModel { mesh: upload(&self.gpu, &v, &i, groups), body, lamps, blocks, moving });
             }
         }
         for model in 0..CARS.len() {
@@ -867,7 +923,7 @@ impl Renderer {
 
         let aspect = w as f32 / h as f32;
         let (camera, rays) = view_matrices(scene, aspect);
-        let mirror = scene.mirror.as_ref().map(|m| Scene { eye: m.eye, target: m.target, fov: m.fov, hidden: m.hidden, mirror: None, ..*scene });
+        let mirror = scene.mirror.as_ref().map(|m| Scene { eye: m.eye, target: m.target, fov: m.fov, hidden: m.hidden, mirror: None, up: Vec3::Y, inside: None, ..*scene });
 
         // D'abord tout ce qu'il y a à dessiner, pour n'envoyer les réglages qu'une fois
         let mut data = Vec::new();
@@ -1044,7 +1100,7 @@ impl Renderer {
             if scene.hidden == Some(id) && !shadow {
                 continue;
             }
-            let Some(CarModel { mesh, body, lamps, blocks }) = &cars[car.look.model as usize % CARS.len()] else { continue };
+            let Some(CarModel { mesh, body, lamps, blocks, moving }) = &cars[car.look.model as usize % CARS.len()] else { continue };
             let model = car_frame(&car.points, &rest);
             let inverse = model.inverse();
             let paint = PAINTS[car.look.paint as usize % PAINTS.len()].1;
@@ -1055,6 +1111,7 @@ impl Renderer {
                 opts: vec4(1.0, flag(car.brake), flag(VARNISHED.contains(&car.look.model)), bright),
                 paint: vec4(paint[0], paint[1], paint[2], 1.0),
                 delta: std::array::from_fn(|i| (inverse.transform_point3(car.points[i]) - rest[i]).extend(0.0)),
+                axis: Vec4::W * flag(scene.inside == Some(id)),
                 ..fixed
             };
             let skin = |t| if t == CAR_TEXTURE { body } else { &self.white };
@@ -1068,6 +1125,15 @@ impl Renderer {
             if let Some((b, blocks)) = lifted {
                 uniforms.hinge = vec4(b.hinge.x, b.hinge.y, b.angle * raised, 0.0);
                 add(&mut calls, blocks, push(data, uniforms), skin, &base);
+            }
+            let near = center(&car.points).distance_squared(scene.eye) < MOVING_REACH * MOVING_REACH;
+            for part in moving.iter().filter(|m| near && (!shadow || m.group == WHEEL)) {
+                // La vraie image de l'arrière dans la glace, pour qui est assis dans la voiture
+                let live = part.group == REAR_VIEW && scene.inside == Some(id) && scene.mirror.is_some();
+                uniforms.pivot = part.pivot.extend(part.angle(car));
+                uniforms.axis = part.axis.extend(if live { 2.0 } else { flag(scene.inside == Some(id)) });
+                let texture = if live { &self.rear_view } else { &self.white };
+                calls.push(Call { mesh, range: part.range.clone(), texture, offset: push(data, uniforms), clear: false });
             }
 
             let rim = &self.rims[car.look.wheels as usize % self.rims.len()];
@@ -1098,7 +1164,7 @@ fn draw_calls(p: &mut wgpu::RenderPass, objects: &wgpu::BindGroup, calls: &[Call
 
 /// Objet fixe, sans peinture ni déformation, posé à l'origine.
 fn still() -> ObjectUniforms {
-    ObjectUniforms { mvp: Mat4::IDENTITY, model: Mat4::IDENTITY, opts: Vec4::ZERO, paint: Vec4::ZERO, hinge: Vec4::ZERO, hole: Vec4::ZERO, delta: [Vec4::ZERO; NODES] }
+    ObjectUniforms { mvp: Mat4::IDENTITY, model: Mat4::IDENTITY, opts: Vec4::ZERO, paint: Vec4::ZERO, hinge: Vec4::ZERO, hole: Vec4::ZERO, pivot: Vec4::ZERO, axis: Vec4::ZERO, delta: [Vec4::ZERO; NODES] }
 }
 
 /// Ajoute les réglages d'un objet au tampon et renvoie leur place.
@@ -1139,6 +1205,29 @@ fn add<'a>(calls: &mut Vec<Call<'a>>, mesh: &'a Mesh, offset: u32, texture: impl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cabins_have_a_wheel_a_mirror_and_true_dials() {
+        for model in 0..CARS.len() {
+            let (v, i, groups) = read_mesh(CARS[model].0);
+            let parts: Vec<Moving> = groups.iter().filter(|g| (WHEEL..=REAR_VIEW).contains(&g.0)).map(|g| Moving::read(&v, &i, g)).collect();
+            if !crate::cabin::exists(model as u8) {
+                assert!(parts.is_empty());
+                continue;
+            }
+            assert_eq!(parts.iter().map(|p| p.group).collect::<Vec<_>>(), [110, 111, 112, 113, 114]);
+            let full = [0.0, crate::physics::REDLINE, SPECS[model].boost];
+            let car = |dials, wheel| CarView { points: [Vec3::ZERO; POINTS], steer: 0.0, spin: [0.0; 4], look: Look::default(), brake: false, lights: 0.0, wheel, dials };
+            assert_eq!((parts[0].angle(&car(full, 1.2)), parts[4].angle(&car(full, 1.2))), (1.2, 0.0));
+            for p in &parts[1..4] {
+                let k = (p.group - WHEEL - 1) as usize;
+                assert!(p.axis.z < -0.9 && p.scale.0 <= 0.0 && p.scale.1 > full[k], "{model} {}", p.group);
+                // À mi-échelle l'aiguille a fait la moitié de sa course, dans le sens d'une montre
+                let half = car([(p.scale.0 + p.scale.1) / 2.0; 3], 0.0);
+                assert!((p.angle(&half) + p.sweep / 2.0).abs() < 1e-3 && (p.sweep - 270f32.to_radians()).abs() < 1e-3);
+            }
+        }
+    }
 
     #[test]
     fn only_boxes_out_of_view_are_skipped() {

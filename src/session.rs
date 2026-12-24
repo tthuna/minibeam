@@ -46,6 +46,9 @@ pub struct Replay {
     pub front_torque: f32,
     /// Avancement de l'allumage des phares, de 0 à 1.
     lights: f32,
+    /// Angle du volant, qui suit les roues, et pression montrée par l'aiguille du turbo.
+    wheel: f32,
+    needle: f32,
     /// Violence du dernier choc, en m/s perdus d'un tick à l'autre ; remis à zéro une fois joué.
     pub impact: f32,
     wheels: [Vec3; 4],
@@ -72,6 +75,9 @@ struct Link {
     spin: f32,
 }
 
+/// Tours du volant pour les roues : un tour et demi au braquage maximal de 0,6 rad ; et vitesse des bras, en rad/s.
+const WHEEL_RATIO: f32 = 1.5 * std::f32::consts::TAU / 0.6;
+const WHEEL_PACE: f32 = 15.0;
 /// Avance minimale voulue, en ticks : un paquet entier, et un peu de marge.
 const MARGIN: f32 = 1.3;
 /// Anticipation maximale, en secondes.
@@ -196,15 +202,22 @@ impl Replay {
         // Roues qui patinent : le moteur s'emballe.
         let flare = if (0..4).any(|w| self.wheelslip(w) == Slip::Spinning) { 1500.0 } else { 0.0 };
         let (shifting, engaged) = (b.shifting, b.engaged);
-        let view = CarView {
+        let steer = a.steer + (b.steer - a.steer) * t;
+        // Les bras vont moins vite que les roues du jeu, qui braquent en un dixième de seconde
+        self.wheel += ((steer * WHEEL_RATIO - self.wheel) * (1.0 - (-14.0 * dt).exp())).clamp(-WHEEL_PACE * dt, WHEEL_PACE * dt);
+        self.needle += (crate::hud::bar(self.model, self.boost, self.throttle) - self.needle) * (1.0 - (-12.0 * dt).exp());
+        let mut view = CarView {
             points: std::array::from_fn(|i| a.points[i].lerp(b.points[i], t)),
-            steer: a.steer + (b.steer - a.steer) * t,
+            steer,
             spin: self.spin,
             look: b.look,
             brake: b.keys & (BRAKE | HANDBRAKE) != 0,
             lights: self.lights,
+            wheel: self.wheel,
+            dials: [0.0; 3],
         };
         self.rev(shifting, engaged, flare, launch, dt);
+        view.dials = [self.speed.abs() * 3.6, self.rpm, self.needle];
         Some(view)
     }
 

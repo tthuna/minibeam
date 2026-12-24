@@ -392,18 +392,18 @@ def interior(b, ob, tole):
     X.cuve(b, ob, tole, [(cabin_, .252, carpet, wall), ([(0, -.78), (.44, -.78), (.44, -.98), (0, -.98)], .40, carpet, wall), ([(0, -.96), (.42, -.96), (.42, -1.60), (.30, -1.66), (0, -1.68)], .60, carpet, wall),
                          ([(0, -.785), (.690, -.785), (.682, -.95), (.655, -1.10), (.618, -1.24), (.612, -1.37), (.590, -1.46), (.552, -1.55), (.495, -1.62), (.425, -1.68), (.330, -1.732), (.200, -1.772), (0, -1.788)], .770, carpet, wall)])
 
-    def section(zf, top, cowl, zr, bulge, low, zlow):
+    def section(zf, top, cowl, zr, bulge, low, zlow, deep=0):
         """Profil (y, z) de la planche, tout en rondeurs."""
-        return [(low, zf), (top - .02, zf), (top, zf - .014), ((top + cowl) / 2 + .008, (zf + zr) / 2 + .02), (cowl, zr + .055), (cowl - .006, zr + .016), (cowl - .018, zr), (cowl - .034, zr + .003), (cowl - .050, zr + .026),
-                (cowl - .095, zr + .050 - bulge), ((cowl + low) / 2 - .04, zlow - .012 - bulge), (low + .030, zlow - .004), (low, zlow + .012), (low - .002, zlow + .06)]
+        return [(low, zf), (top - .02, zf), (top, zf - .014), ((top + cowl) / 2 + .008, (zf + zr) / 2 + .02), (cowl, zr + .055), (cowl - .006, zr + .016), (cowl - .018, zr), (cowl - .034, zr + .003), (cowl - .042 if deep else cowl - .050, zr + .026 + deep),
+                (cowl - .165 if deep else cowl - .095, zr + .026 + deep if deep else zr + .050 - bulge), ((cowl + low) / 2 - .04, zlow - .012 - bulge), (low + .030, zlow - .004), (low, zlow + .012), (low - .002, zlow + .06)]
     edge, side = section(.480, .820, .826, .372, .010, .560, .395), section(.560, .822, .834, .392, .020, .560, .410)
-    flat, hood = section(.655, .826, .838, .425, .030, .550, .425), section(.655, .834, .905, .330, -.050, .575, .410)
-    X.shaped(b, "planche", [(-.680, edge), (-.610, side), (-.520, hood), (-.345, section(.655, .836, .912, .322, -.055, .580, .410)), (-.170, hood), (-.080, flat), (.120, flat), (.330, section(.650, .826, .842, .415, 0, .550, .425)), (.540, side), (.680, edge)],
+    flat, hood = section(.655, .826, .838, .425, .030, .550, .425), section(.655, .834, .905, .330, -.050, .575, .410, .082)
+    X.shaped(b, "planche", [(-.680, edge), (-.610, side), (-.520, hood), (-.345, section(.655, .836, .912, .322, -.055, .580, .410, .090)), (-.170, hood), (-.080, flat), (.120, flat), (.330, section(.650, .826, .842, .415, 0, .550, .425)), (.540, side), (.680, edge)],
              b.HABITACLE, NOIRE, 100, 50)
     tilt = .32
-    b.rbox("combine", (-.345, .806, .408), (.340, .118, .020), b.PLASTIC, (.010, .010, .011), .010, rot=-tilt)
-    for x, y, r, k, red in ((-.345, .808, .049, .10, 14), (-.440, .802, .038, .0, None), (-.252, .802, .034, .50, None), (-.499, .800, .020, .45, None), (-.194, .800, .020, .6, None)):
-        X.dial(b, (x, y, .397), r, tilt, 17 if r > .03 else 7, k, red)
+    b.rbox("combine", (-.345, .806, .408), (.340, .118, .020), b.PLASTIC, (.010, .010, .011), .010, rot=tilt)
+    for x, y, r, kind in ((-.345, .808, .050, "regime"), (-.441, .804, .040, "vitesse"), (-.257, .803, .032, "turbo"), (-.204, .801, .017, "temp")):
+        I.gauge(b, x, y, .397, r, tilt, kind)
     X.wheel(b, -.345, .752, .180, (.018, .018, .020), .180, .40, "mazda")
     # Console galbée tournée vers le conducteur : aérateurs, autoradio, trois molettes
     b.rbox("console_haute", (-.010, .680, .428), (.250, .300, .050), b.HABITACLE, (.034, .034, .037), .022, rot=-.16)

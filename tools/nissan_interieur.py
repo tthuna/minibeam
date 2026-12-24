@@ -389,46 +389,29 @@ def tablier(b, base, deep=.055):
     skin(b, "tablier", [np.array(rows)], b.HABITACLE, NOIR, 50)
 
 
-def cadran(b, x, y, z, r, tilt=.30, needle=2.2, red=True):
-    """Cadran tourné vers le conducteur : cercle, fond noir, graduations et aiguille."""
-    u, v = np.array([-1., 0, 0]), np.array([0, np.cos(tilt), np.sin(tilt)])
-    w = np.array([0, np.sin(tilt), -np.cos(tilt)])
-    c = np.array([x, y, z])
-    at = lambda q, a, h: c + q * (np.cos(a) * u + np.sin(a) * v) + h * w
-    turn = np.linspace(0, 2 * np.pi, 37)
-    skin(b, "cadran_cercle", [np.array([[at(q, a, h) for a in turn] for q, h in ((r, 0), (r * 1.02, .006), (r * .95, .006), (r * .93, .001))])], b.CHROME, (.30, .30, .32), 40, False)
-    skin(b, "cadran", [np.array([[at(q, a, .001) for a in turn] for q in (r * .95, 0)])], b.PLASTIC, (.008, .008, .009), 40, False)
-    marks = []
-    for k, a in enumerate(np.linspace(-.75, np.pi + .75, 13)):
-        q0, da = (.70 if k % 2 == 0 else .80), .022
-        marks.append(np.array([[at(r * q0, a - da, .0025), at(r * q0, a + da, .0025)], [at(r * .90, a - da, .0025), at(r * .90, a + da, .0025)]]))
-    skin(b, "cadran_marques", marks, b.OPTIQUE, (.80, .80, .78), 40, False)
-    skin(b, "aiguille", [np.array([[at(0, 0, .004) + (u + v) * .001, at(0, 0, .004) - (u + v) * .001], [at(r * .82, needle, .004), at(r * .82, needle, .004) + v * .0006]])], b.OPTIQUE,
-         (.75, .10, .03) if red else (.8, .8, .8), 40, False)
-
-
 def planche(b, cowl, driver, k):
     """Planche de bord au pied du pare-brise `cowl`, d'un montant à l'autre, casquette devant le conducteur, combiné, bouches d'air et console. k : cotes propres à la voiture."""
     foot = lambda x: tuple(np.interp(abs(x), *np.array(cowl)[:, [0, i]].T) for i in (1, 2))
     drop, wide = k.get("drop", .012), k["wide"]
     rings = []
-    for x in np.linspace(-wide, wide, 57):
+    for x in np.linspace(-wide, wide, 113):
         y, z = foot(x)
         y -= drop
         hood = k["hood"] * np.exp(-(abs(x - driver) / .185) ** 6) + k.get("mid", 0) * np.exp(-(abs(x) / .13) ** 6)
         end = .035 * (abs(x) / wide) ** 8
-        lip = k["lip"] + end - .035 * (hood > .02)
+        near = np.clip(hood / .02 - .3, 0, 1)  # passage en douceur sous la casquette
+        lip = k["lip"] + end - .035 * near
         rings.append([(x, y - .035, z - .025), (x, y - .006, z - .045), (x, y + .004 + hood * .35, z - .20), (x, y + .004 + hood * .85, lip + .10), (x, y + hood, lip + .035), (x, y - .006 + hood, lip + .008),
-                      (x, y - .022 + hood * .8, lip), (x, y - .040 + hood * .5, lip + .012), (x, y - .055, lip + .055 + .05 * (hood > .02)), (x, y - .150, lip + .050 + .04 * (hood > .02)), (x, y - .170, lip + .015),
+                      (x, y - .022 + hood * .8, lip), (x, y - .040 + hood * .5, lip + .012), (x, y - .055, lip + .055 + .05 * near), (x, y - .150, lip + .050 + .04 * near), (x, y - .170, lip + .015),
                       (x, y - .260, lip + .020), (x, y - .330, lip + .070), (x, y - .380, lip + .180), (x, y - .30, z - .06)])
     sweep(b, "planche", rings, b.HABITACLE, k["color"], 50)
     y, _ = foot(driver)
     y -= drop
-    # Combiné : trois grands cadrans et deux petits, derrière la casquette
+    # Combiné : vitesse et régime, turbo et température de part et d'autre, derrière la casquette
     zc = k["lip"] + .066
-    b.rbox("combine", (driver, y - .085, zc), (.330, .120, .012), b.PLASTIC, (.012, .012, .013), .004, rot=.30)
-    for dx, r, n in k["dials"]:
-        cadran(b, driver + dx, y - .080 - (.012 if r < .03 else 0), zc - .014, r, needle=n)
+    b.rbox("combine", (driver, y - .090, zc - .008), (.340, .120, .012), b.PLASTIC, (.012, .012, .013), .004, rot=.30)
+    for dx, r, kind in k["dials"]:
+        interior.gauge(b, driver + dx, y - .092 - (.002 if r < .04 else 0), zc - .024, r, .30, kind)
     # Bouches d'air : cadre et lamelles
     for x in k["vents"]:
         vy, vz = y - .092, k["lip"] + .046

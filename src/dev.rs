@@ -45,10 +45,21 @@ pub fn spot(line: &[Vec3]) -> Option<(Vec3, f32)> {
     Some((p, (q.x - p.x).atan2(q.z - p.z)))
 }
 
-pub fn shot() {
+/// Photo à l'image MINIBEAM_FRAMES, puis MINIBEAM_SHOTS autres, toutes les MINIBEAM_EVERY images, si ce réglage est donné ; vrai quand elle est prise.
+pub fn shot() -> bool {
     static FRAME: AtomicU32 = AtomicU32::new(0);
-    let Ok(path) = var("MINIBEAM_SHOT") else { return };
-    if FRAME.fetch_add(1, Ordering::Relaxed) == number("MINIBEAM_FRAMES").unwrap_or(120) {
-        capture(&path);
+    let Ok(path) = var("MINIBEAM_SHOT") else { return false };
+    let (now, first) = (FRAME.fetch_add(1, Ordering::Relaxed), number("MINIBEAM_FRAMES").unwrap_or(120));
+    match number("MINIBEAM_EVERY") {
+        Some(every) if now > first + every * number("MINIBEAM_SHOTS").unwrap_or(8) => std::process::exit(0),
+        Some(every) if now >= first && (now - first) % every == 0 => {
+            capture(&path.replace(".png", &format!("_{}.png", (now - first) / every)));
+            true
+        }
+        None if now == first => {
+            capture(&path);
+            true
+        }
+        _ => false,
     }
 }

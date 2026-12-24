@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod cabin;
 mod circuit;
 mod controls;
 #[cfg(debug_assertions)]
@@ -12,6 +13,8 @@ mod lamps;
 mod menu;
 mod net;
 mod physics;
+#[cfg(debug_assertions)]
+mod pilot;
 mod props;
 mod render;
 mod session;
@@ -173,6 +176,9 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     // La nuit, les phares s'allument d'eux-mêmes au départ.
     let (mut lights, mut night) = (false, None);
     let mut camera = FreeCamera::new();
+    #[cfg(debug_assertions)]
+    let mut piloted = None;
+    let mut head = cabin::Head::default();
     let mut changed = f64::MIN; // dernier changement de vue
 
     let mut pause: Option<menu::PauseMenu> = None;
@@ -189,11 +195,14 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
         let driving = pause.is_none();
         let keys = if driving { read_keys(&app.controls) } else { 0 } | app.prefs.bits();
         if driving && app.controls.next_view() {
-            app.prefs.view = (app.prefs.view + 1) % hud::VIEWS.len() as u8;
+            app.prefs.turn_view(app.look.model, 1);
             menu::save_prefs(&app.prefs);
             changed = get_time();
             camera.returning = true;
         }
+        #[cfg(debug_assertions)]
+        let keys = piloted.map_or(keys, |k| k | app.prefs.bits());
+        let view = app.prefs.view_in(app.look.model);
         camera.control(driving);
         if driving && app.controls.recenter() {
             camera.returning = true;
@@ -262,8 +271,13 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             cars.push(view);
         }
 
+        #[cfg(debug_assertions)]
+        {
+            piloted = mine.and_then(|i| pilot::keys(&cars[i].points, play.mine().speed, cars[i].steer));
+        }
         if let Some(p) = mine.map(|i| &cars[i].points) {
             let speed = play.mine().speed.abs();
+            let velocity = forward(p) * play.mine().speed;
             let target = center(p) + Vec3::Y * 0.75;
             let f = forward(p);
             #[cfg(debug_assertions)]
@@ -276,10 +290,21 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             eye.y = eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.5);
             let sprites = effects.sprites(eye, dt);
             let wide = (speed / 70.0).min(1.0) * 0.25;
-            let (eye, target, fov) = match app.prefs.view {
+            #[cfg(debug_assertions)]
+            if view == hud::INSIDE && dev::view() != 0.0 {
+                camera.yaw = (dev::view() + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            }
+            let seated = head.view(app.look.model, p, &rest_nodes(), velocity, (camera.yaw, camera.pitch), dt).filter(|_| view == hud::INSIDE);
+            let up = seated.map_or(Vec3::Y, |s| s.2);
+            let (eye, target, fov) = match view {
                 0 => {
                     let eye = camera.orbit(eye, target);
                     (eye.with_y(eye.y.max(track::current().ground(eye.x, eye.z).0 + 0.4)), target, 0.95 + wide)
+                }
+                hud::INSIDE => {
+                    let (eye, target, _) = seated.unwrap_or((eye, target, up));
+                    let shift = Vec3::Y * (track::current().ground(eye.x, eye.z).0 + 0.2 - eye.y).max(0.0);
+                    (eye + shift, target + shift, 0.92 + wide * 0.4)
                 }
                 view => {
                     let (eye, target, fov) = onboard(p, view);
@@ -292,10 +317,10 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             let flat = f.with_y(0.0).normalize_or_zero();
             let back = center(p) + Vec3::Y * 0.85 - flat * 1.2;
             let mirror = Mirror { eye: back, target: back - forward(p) * 10.0 - Vec3::Y * 0.35, fov: 0.36, hidden: mine };
-            let mirror = Some(mirror).filter(|_| app.prefs.mirror);
+            let mirror = Some(mirror).filter(|_| app.prefs.mirror || view == hud::INSIDE);
             let props = play.props();
             knocks(&mut app.audio, &mut play.seen, eye, &mut silence, dt);
-            app.renderer.draw(&Scene { garage: false, night: night == Some(true), eye, target, fov, cars: &cars, props: &props, sprites: &sprites, hidden: None, mirror }, dt);
+            app.renderer.draw(&Scene { garage: false, night: night == Some(true), eye, target, fov, up, inside: mine.filter(|_| view == hud::INSIDE), cars: &cars, props: &props, sprites: &sprites, hidden: None, mirror }, dt);
             let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
             if frozen {
                 app.audio.update(&[], &Listener { me, ear: eye, right, speed: 0.0, gravel: 0.0 }, dt);
@@ -321,13 +346,17 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             active: (mine_now.limits & 15 != 0, mine_now.limits >> 4 != 0),
             lights,
         };
-        if app.prefs.mirror && mine.is_some() {
-            hud::mirror(app.renderer.mirror());
+        if view == hud::INSIDE {
+            hud::sidelights(ui, &app.prefs, &reading);
+        } else {
+            if app.prefs.mirror && mine.is_some() {
+                hud::mirror(app.renderer.mirror());
+            }
+            hud::dashboard(ui, &app.prefs, &reading);
         }
-        hud::dashboard(ui, &app.prefs, &reading);
         hud::minimap(track::current(), &cars, mine);
         if get_time() - changed < 1.5 {
-            let name = format!("Vue : {}", hud::VIEWS[app.prefs.view as usize]);
+            let name = format!("Vue : {}", hud::VIEWS[view as usize]);
             ui.text(&ui.bold, &name, (screen_width() / k / 2.0, 160.0), 30.0, 0.5, YELLOW);
         }
         if cars.len() > 1 {
@@ -358,7 +387,11 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
         }
         frozen = pause.is_some() && alone;
         #[cfg(debug_assertions)]
-        dev::shot();
+        if dev::shot() {
+            if let Some(car) = mine.map(|i| &cars[i]) {
+                println!("{:.0} km/h, {:.0} tr/min, {:.2} bar, volant {:.0} degrés, roues {:.1} degrés", car.dials[0], car.dials[1], car.dials[2], car.wheel.to_degrees(), car.steer.to_degrees());
+            }
+        }
         next_frame().await
     }
     Ok(())

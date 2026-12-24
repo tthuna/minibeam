@@ -342,15 +342,16 @@ def interior(b, ob, tole, on):
         return [(low, zf), (top - .02, zf), (top, zf - .012), ((top + cowl) / 2 + .006, (zf + zr) / 2), (cowl, zr + .050), (cowl - .003, zr + .014), (cowl - .012, zr), (cowl - .024, zr + .003), (cowl - .034, zr + .030),
                 (face, zface), ((face + low) / 2, zface - .006), (low + .025, zlow), (low, zlow + .012), (low - .002, zlow + .06)]
     flat = section(.690, .846, .862, .435, .770, .445, .555, .425)
-    hood = section(.690, .848, .918, .345, .800, .445, .580, .420)
+    hood = section(.690, .848, .918, .345, .765, .440, .580, .420)
+    hood[8] = (.886, .440)  # la planche s'enfonce sous la casquette pour découvrir les cadrans
     edge = section(.545, .838, .850, .400, .770, .415, .560, .400)
     X.shaped(b, "planche", [(-.725, edge), (-.655, [(y, z + .02) for y, z in edge]), (-.560, [(y, z) for y, z in hood]), (-.360, hood), (-.165, hood), (-.085, flat), (.300, flat), (.520, [(y, z - .035 * (z > .6)) for y, z in flat]), (.655, [(y, z + .02) for y, z in edge]), (.725, edge)],
              b.HABITACLE, NOIRE, 90)
     # Combiné : compte-tours au centre, vitesse, jauges
     tilt = .30
-    b.rbox("combine", (-.360, .822, .428), (.350, .112, .020), b.PLASTIC, (.010, .010, .011), .004, rot=-tilt)
-    for x, y, r, k, red in ((-.345, .826, .044, .12, 13), (-.445, .826, .040, .0, None), (-.262, .848, .020, .55, None), (-.262, .800, .020, .45, None), (-.216, .824, .018, .6, None)):
-        X.dial(b, (x, y, .416), r, tilt, 17 if r > .03 else 7, k, red, (.10, .10, .11))
+    b.rbox("combine", (-.360, .822, .428), (.350, .112, .020), b.PLASTIC, (.010, .010, .011), .004, rot=tilt)
+    for x, r, kind in ((-.345, .046, "regime"), (-.443, .043, "vitesse"), (-.262, .029, "turbo"), (-.209, .017, "temp")):
+        I.gauge(b, x, .826, .416, r, tilt, kind, rim=(.10, .10, .11))
     for s in (1, -1):  # boîtiers de commandes de part et d'autre
         b.rbox("satellite", (-.360 + s * .190, .826, .372), (.040, .070, .085), b.HABITACLE, GARNITURE, .010)
         for k in range(3):

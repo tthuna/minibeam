@@ -173,7 +173,7 @@ def combine(b):
     """Combiné : compteur, compte-tours, jauges, sous une glace."""
     b.rbox("combine_fond", (.365, .974, .468), (.400, .110, .010), b.PLASTIC, (.006, .006, .007), 0)
     z = .4625
-    blanc, orange = (.80, .80, .78), (.85, .20, .03)
+    blanc, orange = (.80, .80, .78), (.95, .30, .03)
 
     def cadran(x, y, r, ticks, a0, a1, needle):
         b.lathe("cadran", [(0, -.0005), (r, -.0005), (r, -.004), (r + .003, -.004), (r + .003, .002)], (x, y, z), "z", b.PLASTIC, (.014, .014, .016), 48)
@@ -187,9 +187,9 @@ def combine(b):
         skin(b, "aiguille", [np.array([[(x + c * q - s * h, y + s * q + c * h, z - .0025) for h in (-w, w)] for q, w in ((-r * .15, .0014), (r * .84, .0005))])], b.PLASTIC, orange, 30, False)
         b.lathe("aiguille_axe", [(0, -.006), (.004, -.0055), (.005, -.001)], (x, y, z), "z", b.PLASTIC, NOIR, 16)
     # Le conducteur regarde vers l'avant : sa gauche est vers +x
-    cadran(.375, .974, .046, 25, math.radians(-45), math.radians(225), math.radians(222))
-    cadran(.268, .974, .040, 17, math.radians(-45), math.radians(225), math.radians(224))
-    for x, y in ((.462, .994), (.462, .952), (.512, .994), (.512, .952)):
+    for x, r, kind in ((.375, .046, "vitesse_240"), (.273, .044, "regime"), (.458, .028, "turbo")):
+        I.gauge(b, x, .974, z - .001, r, 0, kind, needle=orange, rim=(.05, .05, .055))
+    for x, y in ((.513, .994), (.513, .952)):
         cadran(x, y, .0165, 7, math.radians(20), math.radians(160), math.radians(100))
     for k in range(7):
         b.rbox("temoin", (.290 + .024 * k, .9235, .4615), (.013, .005, .002), b.PLASTIC, ((.30, .02, .02), (.02, .16, .04), (.35, .18, .02))[k % 3], 0)

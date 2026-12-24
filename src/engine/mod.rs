@@ -95,6 +95,12 @@ impl ApplicationHandler for App {
         let asked = std::env::var("MINIBEAM_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
         let (w, h) = asked.unwrap_or(SIZE);
         let attributes = if fixed { attributes.with_inner_size(PhysicalSize::new(w, h)) } else { attributes.with_inner_size(LogicalSize::new(SIZE.0, SIZE.1)) };
+        // MINIBEAM_AT=-1900,20 pour ouvrir les essais sur un autre écran, sans prendre le clavier.
+        let place = std::env::var("MINIBEAM_AT").ok().filter(|_| cfg!(debug_assertions)).and_then(|s| s.split_once(',').and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))));
+        let attributes = match place {
+            Some((x, y)) => attributes.with_position(PhysicalPosition::new(x, y)).with_active(false),
+            None => attributes,
+        };
         let window = Arc::new(events.create_window(attributes).expect("fenêtre"));
         let gpu = match Gpu::new(window.clone()) {
             Ok(gpu) => Rc::new(gpu),
@@ -176,7 +182,9 @@ impl ApplicationHandler for App {
             let shown = e.canvas.present(&e.gpu, captured.as_deref());
             if let Some(path) = captured {
                 println!("{} : {} images/s", path.display(), e.count.2);
-                std::process::exit(0);
+                if std::env::var_os("MINIBEAM_EVERY").is_none() {
+                    std::process::exit(0);
+                }
             }
             let input = &mut e.input;
             input.pressed.clear();

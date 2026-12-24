@@ -516,30 +516,6 @@ def slab(b, name, keys, mat, color, n=40, power=.35, angle=45):
     return sweep(b, name, [[(x + w * i, y + h * j, z) for i, j in ring] for z, x, y, w, h in f(np.linspace(-keys[0][0], -keys[-1][0], n))], mat, color, angle)
 
 
-def dial(b, c, r, tilt, ticks=11, angle=.4, red=None, ring=(.55, .55, .57)):
-    """Cadran tourné vers le conducteur : cuvette, jonc, graduations, aiguille et moyeu."""
-    u, v = np.array([-1., 0, 0]), np.array([0, math.cos(tilt), math.sin(tilt)])
-    w = np.array([0, math.sin(tilt), -math.cos(tilt)])
-    c = np.array(c, float)
-    turned(b, "cadran", c, w, [(r, .004), (r * .97, 0), (.0005, 0)], b.PLASTIC, (.012, .012, .013), 32, (1,))
-    turned(b, "cadran_jonc", c, w, [(r * 1.00, .002), (r * 1.02, .007), (r * 1.07, .006), (r * 1.09, 0)], b.CHROME, ring, 40, (1,))
-    marks, hot = [], []
-    for k in range(ticks):
-        a = math.radians(225 - 270 * k / (ticks - 1))
-        d, e = math.cos(a) * u + math.sin(a) * v, -math.sin(a) * u + math.cos(a) * v
-        big = k % 2 == 0
-        (hot if red is not None and k >= red else marks).append((c + d * r * (.84 if big else .88) + w * .0012, d, e, w, (r * (.09 if big else .05), r * .022, .0004)))
-        if big:
-            marks.append((c + d * r * .62 + w * .0012, u, v, w, (r * .05, r * .055, .0004)))
-    boxes(b, "graduations", marks, b.OPTIQUE, (.80, .80, .78))
-    if hot:
-        boxes(b, "zone_rouge", hot, b.OPTIQUE, (.75, .05, .03))
-    a = math.radians(225 - 270 * angle)
-    d, e = math.cos(a) * u + math.sin(a) * v, -math.sin(a) * u + math.cos(a) * v
-    boxes(b, "aiguille", [(c + d * r * .34 + w * .004, d, e, w, (r * .46, r * .018, .0008))], b.OPTIQUE, (.85, .16, .02))
-    turned(b, "aiguille_moyeu", c, w, [(r * .12, .002), (r * .11, .0065), (.0004, .007)], b.PLASTIC, NOIR, 20, (1,))
-
-
 def vent(b, c, half, tilt, mat_color, blades=5):
     """Aérateur : cadre, fond noir et lamelles, face au conducteur."""
     u, v = np.array([-1., 0, 0]), np.array([0, math.cos(tilt), math.sin(tilt)])
@@ -578,11 +554,11 @@ def handbrake(b, x, y, z, color):
     turned(b, "frein_bouton", (x, y + .086, z + .245), (0, .25, 1), [(.008, 0), (.008, .010), (.0004, .012)], b.CHROME, (.5, .5, .52), 16, (1,))
 
 
-def room_mirror(b, y, z, foot, color=(.02, .02, .022)):
+def room_mirror(b, y, z, foot, color=(.02, .02, .022), x=-.075):
     """Rétroviseur intérieur pendu au pare-brise ; foot : point de collage."""
-    b.rbox("retro_int", (0, y, z), (.235, .062, .026), b.HABITACLE, color, .011, rot=-.12)
-    b.rbox("retro_int_glace", (0, y - .001, z - .0145), (.215, .048, .003), b.CHROME, (.62, .66, .70), .001, rot=-.12)
-    tube(b, "retro_int_tige", [(0, y, z + .010), (0, y + .030, z + .024), foot], .006, b.PLASTIC, color)
+    b.rbox("retro_int", (x, y, z), (.235, .062, .026), b.HABITACLE, color, .011, rot=-.12)
+    b.rbox("retro_int_glace", (x, y - .001, z - .0145), (.215, .048, .003), b.CHROME, (.62, .66, .70), .001, rot=-.12)
+    tube(b, "retro_int_tige", [(x, y, z + .010), (x * .8, y + .030, z + .024), foot], .006, b.PLASTIC, color)
     turned(b, "retro_int_platine", foot, (0, .6, .8), [(.018, -.006), (.018, .002), (.0004, .004)], b.PLASTIC, color, 24, (1,))
 
 
@@ -625,7 +601,7 @@ def wheel(b, x, y, z, color=(.020, .020, .022), radius=.183, tilt=.42, mark=None
     for k in (1, -1):
         tube(b, "commodo", [c - w * .095 + u * k * .045, c - w * .088 + u * k * .11 + v * .008, c - w * .080 + u * k * .165 + v * .014], [.006, .007, .009], b.PLASTIC, (.025, .025, .027))
     if mark:
-        letters(b, mark, .017, lambda i, j, h: c + u * i + v * (j + .004) + w * (.0125 + h), b.CHROME, (.55, .55, .57), .002)
+        letters(b, mark, .017, lambda i, j, h: c + u * i + v * (j + .004) + w * (.0125 + h), b.CHROME, (.55, .55, .57), .002).name = "volant_marque"
 
 
 def wiper(b, on, pivot, elbow, p, q, r=.005):

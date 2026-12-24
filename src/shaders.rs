@@ -138,6 +138,8 @@ struct Object {
     paint: vec4f,                // couleur, w : 1 pour une carrosserie
     hinge: vec4f,                // phares escamotables : charnière (y, z), angle, w : 1 pour percer la carrosserie
     hole: vec4f,                 // logement des phares escamotables : z puis |x|, minimum et maximum
+    pivot: vec4f,                // pièce mobile : point fixe, puis angle
+    axis: vec4f,                 // son axe ; w : 1 vu de l'habitacle, 2 pour la glace du rétroviseur
     delta: array<vec4f, 40>,
 }
 @group(1) @binding(0) var<uniform> object: Object;
@@ -165,6 +167,14 @@ struct Solid {
         let q = p.yz - object.hinge.xy;
         p = vec3f(p.x, object.hinge.xy + vec2f(q.x * c + q.y * s, q.y * c - q.x * s));
         n = vec3f(n.x, n.y * c + n.z * s, n.z * c - n.y * s);
+    }
+    if (object.pivot.w != 0.0) {
+        let s = sin(object.pivot.w);
+        let c = cos(object.pivot.w);
+        let k = object.axis.xyz;
+        let q = p - object.pivot.xyz;
+        p = object.pivot.xyz + q * c + cross(k, q) * s + k * dot(k, q) * (1.0 - c);
+        n = n * c + cross(k, n) * s + k * dot(k, n) * (1.0 - c);
     }
     let local = p;
     if (object.opts.x > 0.5) {
@@ -205,6 +215,7 @@ fn hollow(v: Solid, alpha: f32) -> bool {
     let a = cross(dpdy(v.local), dpdx(v.local));
     let b = cross(dpdy(v.bent), dpdx(v.bent));
     if (hollow(v, t.a)) { discard; }
+    if (object.axis.w > 1.5) { return vec4f(t.rgb * 0.92, 1.0 / v.at.w); }
 
     let toEye = normalize(view.eye.xyz - v.world);
     var n = normalize(v.normal);
@@ -213,6 +224,8 @@ fn hollow(v: Solid, alpha: f32) -> bool {
         // loin de l'origine, les dérivées en repère monde sont trop bruitées
         n = normalize(n + (object.model * vec4f(normalize(b) - normalize(a), 0.0)).xyz * 0.9);
     }
+    // Dos de la tôle, vu de l'habitacle : garniture sombre
+    let lining = object.axis.w > 0.5 && (m == 1 || m == 11) && dot(n, toEye) < 0.0;
     if (m != 5 && dot(n, toEye) < 0.0) { n = -n; }
 
     let paint = object.paint;
@@ -264,6 +277,8 @@ fn hollow(v: Solid, alpha: f32) -> bool {
         rough = 0.06; mirror = 1.0; f0 = vec3f(0.06); albedo *= 0.7;
         glow = albedo * 0.10;
     }
+    else if (m == 17) { rough = 0.8; glow = albedo * mix(1.7, 0.75, object.opts.w); }    // cadrans, éclairés avec les phares
+    if (lining) { albedo = vec3f(0.02); f0 = vec3f(0.04); rough = 0.9; mirror = 0.0; glow = vec3f(0.0); }
     // Réflecteur de phare fixe : il renvoie l'éclat de l'ampoule quand les phares sont allumés
     if (object.opts.z > 0.5 && object.hinge.w < 0.5 && (m == 9 || m == 16) && v.local.z > 1.6 && v.local.y > 0.16 && abs(v.local.x) > 0.3 && v.color.r - v.color.b < 0.1) {
         glow += v.color.rgb * vec3f(1.0, 0.95, 0.82) * 1.6 * object.opts.w;
@@ -271,7 +286,7 @@ fn hollow(v: Solid, alpha: f32) -> bool {
     // Voiture : le dessous et les passages de roue reçoivent peu de ciel
     if (paint.a > 0.5) { ao = mix(0.35, 1.0, smoothstep(-0.36, 0.25, v.local.y)); }
     ao *= 1.0 - v.dark;
-    let varnish = object.opts.z > 0.5 && (m == 11 || m == 1 && t.a > 0.9);
+    let varnish = object.opts.z > 0.5 && !lining && (m == 11 || m == 1 && t.a > 0.9);
 
     let leaves = m == 5;
     let sun = view.sun.xyz;
@@ -309,8 +324,10 @@ fn hollow(v: Solid, alpha: f32) -> bool {
     let tint = v.color.rgb;
     let vivid = max(tint.r, max(tint.g, tint.b)) - min(tint.r, min(tint.g, tint.b));
     // Vitre teintée, ou verre d'optique : incolore il montre le réflecteur, coloré il le voile
-    let veil = select(0.05 + 0.75 * vivid, 0.36, i32(v.color.a + 0.5) == 13);
-    let fresnel = 0.05 + 0.95 * pow(1.0 - max(dot(n, toEye), 0.0), 5.0);
+    var veil = select(0.05 + 0.75 * vivid, 0.36, i32(v.color.a + 0.5) == 13);
+    var fresnel = 0.05 + 0.95 * pow(1.0 - max(dot(n, toEye), 0.0), 5.0);
+    // De l'intérieur, l'œil habitué à l'ombre voit clair à travers la vitre
+    if (object.axis.w > 0.5) { veil *= 0.12; fresnel *= 0.35; }
     let h = normalize(toEye + view.sun.xyz);
     let lit = shadow(v.world, n);
     var c = env(reflect(-toEye, n), 0.5) * fresnel * select(1.0, 0.25, inside) * (1.0 - v.dark);

@@ -177,7 +177,7 @@ impl App {
                 TCS => self.prefs.tcs = !self.prefs.tcs,
                 ABS => self.prefs.abs = !self.prefs.abs,
                 GAUGE => cycle(&mut self.prefs.gauge, GAUGES.len()),
-                _ => cycle(&mut self.prefs.view, VIEWS.len()),
+                _ => self.prefs.turn_view(self.look.model, step),
             }
             save_prefs(&self.prefs);
             self.audio.play(Sound::Click, 0.6);
@@ -224,7 +224,7 @@ fn showroom(look: Look, yaw: f32, lights: f32) -> CarView {
         vec3(side, -0.022, if i < 2 { -1.3 } else { 1.3 })
     };
     let points: [Vec3; POINTS] = std::array::from_fn(|i| rot * if i < NODES { rest[i] } else { wheel(i - NODES) });
-    CarView { points, steer: 0.35, spin: [0.0; 4], look, brake: false, lights }
+    CarView { points, steer: 0.35, spin: [0.0; 4], look, brake: false, lights, wheel: 1.4, dials: [0.0, 0.0, 0.0] }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -400,7 +400,7 @@ impl Options {
                 ("Antipatinage (TCS)".into(), Some(if app.prefs.tcs { "Activé" } else { "Coupé" }.into())),
                 ("Antiblocage (ABS)".into(), Some(if app.prefs.abs { "Activé" } else { "Coupé" }.into())),
                 ("Compteurs".into(), Some(GAUGES[app.prefs.gauge as usize].into())),
-                ("Vue".into(), Some(VIEWS[app.prefs.view as usize].into())),
+                ("Vue".into(), Some(VIEWS[app.prefs.view_in(app.look.model) as usize].into())),
                 ("Rétroviseur".into(), Some(if app.prefs.mirror { "Affiché" } else { "Masqué" }.into())),
                 plain("Graphismes"),
                 plain("Touches"),
@@ -569,7 +569,7 @@ pub async fn menu(app: &mut App, mut error: String) -> Option<SocketAddr> {
             lights = fixed;
         }
         let car = [showroom(app.look, 0.0, lights)];
-        let scene = Scene { garage: true, night: false, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, cars: &car, props: &[], sprites: &[], hidden: None, mirror: None };
+        let scene = Scene { garage: true, night: false, eye: eye + shift, target: shift + Vec3::Y * 0.25, fov: 0.80, up: Vec3::Y, inside: None, cars: &car, props: &[], sprites: &[], hidden: None, mirror: None };
         app.renderer.draw(&scene, get_frame_time());
 
         let (ui, k) = (&app.ui, Ui::scale());

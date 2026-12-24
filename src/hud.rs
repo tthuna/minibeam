@@ -1,5 +1,6 @@
 //! Affichage en course : compteurs au choix, pression du turbo, mini-carte et aides à la conduite.
 
+use crate::cabin;
 use crate::engine::*;
 use crate::physics::{NEUTRAL, REVERSE, center, forward, NO_ABS, NO_TCS, REDLINE, SPECS};
 use crate::render::CarView;
@@ -9,7 +10,9 @@ use glam::{vec2, Vec2, Vec3};
 
 /// Styles du compte-tours.
 pub const GAUGES: [&str; 4] = ["Arc numérique", "Cadrans à aiguille", "Barre de course", "Discret"];
-pub const VIEWS: [&str; 3] = ["Poursuite", "Capot", "Devant la grille"];
+pub const VIEWS: [&str; 4] = ["Poursuite", "Capot", "Devant la grille", "Intérieur"];
+/// Vue depuis la place du conducteur.
+pub const INSIDE: u8 = 3;
 
 /// Taille du rétroviseur, en unités d'interface.
 pub const MIRROR: (f32, f32) = (430.0, 108.0);
@@ -66,6 +69,17 @@ impl Prefs {
         self.grip = next.unwrap_or(if step > 0 { &COMPOUNDS[0] } else { &COMPOUNDS[3] }).1;
     }
 
+    /// Vue à montrer dans ce modèle : sans habitacle, l'intérieur laisse place à la poursuite.
+    pub fn view_in(&self, model: u8) -> u8 {
+        if self.view == INSIDE && !cabin::exists(model) { 0 } else { self.view }
+    }
+
+    /// Passe à la vue suivante ou précédente qu'offre ce modèle.
+    pub fn turn_view(&mut self, model: u8, step: i32) {
+        let count = VIEWS.len() as i32 - !cabin::exists(model) as i32;
+        self.view = (self.view_in(model) as i32 + step).rem_euclid(count) as u8;
+    }
+
     /// Bits joints aux touches envoyées à l'hôte.
     pub fn bits(&self) -> u8 {
         (!self.tcs as u8 * NO_TCS) | (!self.abs as u8 * NO_ABS)
@@ -115,11 +129,14 @@ impl Reading {
         }
     }
 
-    /// Pression affichée, en bars par rapport à l'air ambiant : dépression gaz fermés.
     fn bar(&self) -> f32 {
-        let max = SPECS[self.model as usize].boost;
-        if self.boost > 0.02 || self.throttle { self.boost * max } else { -0.6 }
+        bar(self.model, self.boost, self.throttle)
     }
+}
+
+/// Pression affichée, en bars par rapport à l'air ambiant : dépression gaz fermés.
+pub fn bar(model: u8, boost: f32, throttle: bool) -> f32 {
+    if boost > 0.02 || throttle { boost * SPECS[model as usize % SPECS.len()].boost } else { -0.6 }
 }
 
 /// Fin de l'échelle du couple avant, en kg·m.
@@ -279,7 +296,22 @@ pub fn dashboard(ui: &Ui, prefs: &Prefs, me: &Reading) {
             w - if torque { 468.0 } else if turbo { 358.0 } else { 246.0 }
         }
     };
-    // Voyants : gris au repos, jaune quand l'aide intervient, rouge quand elle est coupée
+    signals(ui, prefs, me, left);
+}
+
+/// À bord, les cadrans de la voiture suffisent : il ne reste que le rapport et les voyants.
+pub fn sidelights(ui: &Ui, prefs: &Prefs, me: &Reading) {
+    let k = Ui::scale();
+    let (w, h) = (screen_width() / k, screen_height() / k);
+    draw_rectangle((w - 66.0) * k, (h - 68.0) * k, 50.0 * k, 52.0 * k, PANEL);
+    ui.text(&ui.bold, &me.gear(), (w - 41.0, h - 28.0), 40.0, 0.5, YELLOW);
+    signals(ui, prefs, me, w - 72.0);
+}
+
+/// Voyants à gauche de `left` : gris au repos, jaune quand l'aide intervient, rouge quand elle est coupée.
+fn signals(ui: &Ui, prefs: &Prefs, me: &Reading, left: f32) {
+    let k = Ui::scale();
+    let h = screen_height() / k;
     for (i, (name, on, active)) in [("ABS", prefs.abs, me.active.0), ("TCS", prefs.tcs, me.active.1)].into_iter().enumerate() {
         let (x, y) = (left - 50.0, h - 40.0 - 28.0 * i as f32);
         let (fill, ink) = match (on, active) {
@@ -374,6 +406,23 @@ mod tests {
         assert_eq!(Prefs::parse(""), Prefs::default());
         assert_eq!(Prefs::parse("9 x 77 -1"), Prefs::default());
         assert_eq!((p.bits(), Prefs::default().bits()), (NO_TCS, 0));
+    }
+
+    #[test]
+    fn inside_view_is_skipped_without_a_cabin() {
+        let tour = |model: u8| {
+            let mut p = Prefs::default();
+            std::array::from_fn::<u8, 5, _>(|_| {
+                p.turn_view(model, 1);
+                p.view
+            })
+        };
+        assert_eq!((tour(4), tour(0)), ([1, 2, 3, 0, 1], [1, 2, 0, 1, 2]));
+        // Choisie dans une voiture, puis changement de voiture
+        let mut p = Prefs { view: INSIDE, ..Prefs::default() };
+        assert_eq!((Prefs::parse(&p.save()).view, p.view_in(16), p.view_in(5)), (INSIDE, INSIDE, 0));
+        p.turn_view(5, 1);
+        assert_eq!(p.view, 1);
     }
 
     #[test]

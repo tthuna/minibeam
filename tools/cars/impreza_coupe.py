@@ -617,21 +617,6 @@ def flat(b, name, quads, mat, color):
     ob["color"] = color
 
 
-def dial(b, x, y, z, r, needle):
-    """Cadran tourné vers le conducteur : fond noir, cerclage, graduations et aiguille."""
-    b.lathe("cadran", [(0, 0), (r * .94, 0)], (x, y, z), "z", b.PLASTIC, (.008, .008, .009), 40)
-    b.lathe("cerclage", [(r * .94, .001), (r * .97, -.005), (r, -.004), (r, .004)], (x, y, z), "z", b.CHROME, (.45, .45, .47), 40)
-
-    def bar(a, r0, r1, w, h):
-        d, e = np.array([-np.sin(a), np.cos(a), 0]), np.array([np.cos(a), np.sin(a), 0]) * w / 2
-        c = np.array([x, y, z - h])
-        return [tuple(c + d * r0 - e), tuple(c + d * r1 - e), tuple(c + d * r1 + e), tuple(c + d * r0 + e)]
-    span = np.linspace(-2.25, 2.25, 19)
-    flat(b, "graduations", [bar(a, r * (.70 if k % 2 == 0 else .78), r * .88, r * .045 if k % 2 == 0 else r * .025, .0012) for k, a in enumerate(span)], b.OPTIQUE, (.80, .80, .78))
-    flat(b, "aiguille", [bar(needle, -r * .12, r * .74, r * .05, .0026)], b.OPTIQUE, (.85, .07, .03))
-    b.lathe("axe", [(0, -.005), (r * .10, -.0045), (r * .11, 0)], (x, y, z), "z", b.PLASTIC, NOIR, 14)
-
-
 def vent(b, x, y, z, w, h):
     """Aérateur : cadre, creux noir et ailettes."""
     b.rbox("aerateur", (x, y, z), (w, h, .012), b.PLASTIC, (.026, .026, .028), .004)
@@ -653,8 +638,8 @@ def dashboard(b):
     sweep(b, "planche", rings, b.HABITACLE, GRIS, 35)
     # Combiné : quatre cadrans sous la casquette
     b.rbox("combine", (-.36, .838, .668), (.335, .098, .014), b.PLASTIC, (.012, .012, .013), .008)
-    for x, y, r, a in ((-.405, .842, .043, -1.9), (-.312, .842, .043, -2.1), (-.480, .834, .026, .6), (-.238, .834, .026, -.5)):
-        dial(b, x, y, .659, r, a)
+    for x, y, r, kind in ((-.406, .841, .044, "vitesse"), (-.311, .841, .044, "regime"), (-.232, .839, .029, "turbo"), (-.482, .836, .024, "temp")):
+        I.gauge(b, x, y, .657, r, 0, kind)
     for x in (-.62, .62):
         vent(b, x, .800, .622, .100, .055)
     # Façade centrale : aérateurs, autoradio, trois molettes, montre
