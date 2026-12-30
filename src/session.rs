@@ -38,6 +38,9 @@ pub struct Replay {
     pub engaged: u8,
     pub throttle: bool,
     model: u8,
+    /// Part de la puissance qui reste au moteur, et roues arrachées.
+    pub health: f32,
+    lost: [bool; 4],
     /// Pédale d'embrayage enfoncée.
     clutch: bool,
     keys: u8,
@@ -157,7 +160,12 @@ impl Replay {
         let late = ((present - clock.min(new.tick as f64)) as f32 * TICK + path).clamp(0.0, FORESEE);
         let (middle, turn) = (center(&view.points), Quat::from_rotation_y(l.spin * late));
         let shift = Quat::from_rotation_y(l.spin * late * 0.5) * l.velocity * late;
-        view.points.iter_mut().for_each(|p| *p = middle + turn * (*p - middle) + shift);
+        for (i, p) in view.points.iter_mut().enumerate() {
+            // Une roue arrachée ne suit plus la voiture
+            if i < NODES || !self.lost[i - NODES] {
+                *p = middle + turn * (*p - middle) + shift;
+            }
+        }
     }
 
     /// Vitesse de chaque nœud d'une voiture montrée à ces points.
@@ -186,8 +194,15 @@ impl Replay {
         (self.keys, self.limits, self.boost, self.front_torque) = (b.keys, b.limits, b.boost, b.front_torque);
         let step = dt / lamps::duration(b.look.model);
         self.lights = if b.lights { (self.lights + step).min(1.0) } else { (self.lights - step).max(0.0) };
+        let soft = match (&a.soft, &b.soft) {
+            (Some(a), Some(b)) => Some(a.lerp(b, t)),
+            (_, b) => b.clone(),
+        };
+        self.lost = soft.as_ref().map_or([false; 4], |s| s.lost);
+        self.health = soft.as_ref().map_or(1.0, |s| s.health);
         for w in 0..4 {
             let rolling = match self.wheelslip(w) {
+                _ if self.lost[w] => self.wheels[w].with_y(0.0).length(),
                 Slip::None => self.speed,
                 Slip::Locked => 0.0,
                 Slip::Spinning => self.speed + 12.0,
@@ -215,6 +230,7 @@ impl Replay {
             lights: self.lights,
             wheel: self.wheel,
             dials: [0.0; 3],
+            soft,
         };
         self.rev(shifting, engaged, flare, launch, dt);
         view.dials = [self.speed.abs() * 3.6, self.rpm, self.needle];
@@ -252,6 +268,9 @@ impl Replay {
     pub fn contacts(&self, id: usize, view: &CarView) -> Vec<Contact> {
         (0..4)
             .filter_map(|w| {
+                if self.lost[w] {
+                    return None;
+                }
                 let center = view.points[NODES + w];
                 let (floor, _) = track::current().ground(center.x, center.z);
                 if center.y - floor > WHEEL_RADIUS + 0.08 {
@@ -284,7 +303,8 @@ pub struct Setup {
     pub full: bool,
     pub clutch: bool,
     pub lights: bool,
-    pub realistic: bool,
+    /// Conduite, voir hud::PHYSICS.
+    pub physics: u8,
     /// Aide au redressement, de 0 à 10.
     pub assist: u8,
     /// Adhérence, voir Prefs::grip.
@@ -295,7 +315,7 @@ impl Setup {
     fn apply(&self, car: &mut Car) {
         car.gear = self.gear.min(REVERSE);
         (car.full, car.clutch) = (self.full, self.full && self.clutch);
-        car.realistic = self.realistic;
+        car.set_physics(self.physics);
         car.assist = self.assist.min(10) as f32 / 10.0;
         car.grip = 0.5 + self.grip.min(20) as f32 * 0.05;
         car.lights = self.lights;
@@ -471,6 +491,20 @@ impl Session {
                 setup.apply(car);
             }
             self.pressed = keys;
+            #[cfg(debug_assertions)]
+            if let Some((speed, turn, side, wheel)) = crate::dev::ram(me) {
+                if let Some((p, ahead, look)) = sim.cars[me].as_ref().map(|c| (c.center(), forward(&c.points()), c.look)) {
+                    let across = Vec3::Y.cross(ahead).normalize_or_zero() * side;
+                    sim.spawn(me, p + across, ahead.x.atan2(ahead.z) + turn, look);
+                    if let Some(car) = &mut sim.cars[me] {
+                        setup.apply(car);
+                        car.throw(forward(&car.points()) * speed);
+                        if let Some((soft, w)) = car.soft.as_mut().zip(wheel) {
+                            soft.lose_wheel(w as usize);
+                        }
+                    }
+                }
+            }
             sim.tick();
             self.tick += 1;
             let mut out = Vec::new();
@@ -497,7 +531,8 @@ impl Session {
                 replay.view = replay.sample(self.tick as f64 - 1.0 + self.spare as f64, dt);
             } else if let Some(view) = &mut replay.view {
                 let nudge = sim.nudge(id);
-                view.points.iter_mut().for_each(|p| *p += nudge);
+                let lost = replay.lost;
+                view.points.iter_mut().enumerate().filter(|(i, _)| *i < NODES || !lost[i - NODES]).for_each(|(_, p)| *p += nudge);
             }
         }
     }
@@ -550,7 +585,7 @@ mod tests {
 
     /// Fait jouer tout le monde en temps réel ; `each` voit les parties après chaque image.
     fn play(players: &mut [Session], keys: &[u8], seconds: f32, mut each: impl FnMut(f32, &mut [Session])) {
-        let setup = Setup { realistic: true, assist: 10, grip: 10, ..Default::default() };
+        let setup = Setup { physics: 1, assist: 10, grip: 10, ..Default::default() };
         let (start, mut last) = (Instant::now(), Instant::now());
         while start.elapsed().as_secs_f32() < seconds {
             std::thread::sleep(Duration::from_millis(5));
@@ -570,6 +605,7 @@ mod tests {
     /// Deux joueurs à 60-80 ms de l'hôte chacun : sa voiture répond tout de suite, celle de l'autre suit sans à-coups.
     #[test]
     fn own_car_is_immediate_and_others_follow_smoothly_on_a_slow_line() {
+        let _alone = crate::PACE.write();
         start_host(17790).unwrap();
         let host: SocketAddr = "127.0.0.1:17790".parse().unwrap();
         let mut two = [0, 2].map(|model| Session::new(slow_line(host, 30, 10), Look { model, paint: 3, wheels: 1 }).unwrap());
@@ -606,6 +642,7 @@ mod tests {
     /// Un joueur en percute un autre, arrêté devant lui : les deux le ressentent, et leurs écrans finissent d'accord.
     #[test]
     fn a_shunt_moves_both_cars_on_both_screens() {
+        let _alone = crate::PACE.write();
         start_host(17791).unwrap();
         let host: SocketAddr = "127.0.0.1:17791".parse().unwrap();
         let mut two = [(); 2].map(|_| Session::new(slow_line(host, 30, 10), Look::default()).unwrap());
@@ -631,7 +668,7 @@ mod tests {
         // La même scène sur un seul PC
         let mut one = Sim::new(track::get(0), 2);
         one.drop_at(0, center(&front), forward(&front));
-        let setup = Setup { realistic: true, assist: 10, grip: 10, ..Default::default() };
+        let setup = Setup { physics: 1, assist: 10, grip: 10, ..Default::default() };
         one.drop_at(1, to, forward(&front));
         let (mut top, mut start) = ([0.0f32; 2], Vec3::ZERO);
         for tick in 0..414 {

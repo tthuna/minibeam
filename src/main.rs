@@ -12,6 +12,7 @@ mod hud;
 mod lamps;
 mod menu;
 mod net;
+mod panels;
 mod physics;
 #[cfg(debug_assertions)]
 mod pilot;
@@ -19,6 +20,7 @@ mod props;
 mod render;
 mod session;
 mod shaders;
+mod soft;
 mod touge;
 mod track;
 mod ui;
@@ -167,6 +169,8 @@ fn knocks(audio: &mut Audio, seen: &mut props::Seen, ear: Vec3, silence: &mut f3
 /// Une partie, jusqu'au retour au menu.
 async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     let mut play = Session::new(host, app.look).map_err(|e| format!("Réseau indisponible : {e}"))?;
+    #[cfg(debug_assertions)]
+    pilot::bots(host, app.prefs.physics);
     let mut effects = Effects::default();
     let (mut silence, started) = (0.0, get_time());
     let mut eye = Vec3::splat(f32::MAX);
@@ -240,7 +244,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             }
         }
         // Sa propre voiture est calculée ici même : elle répond sans attendre l'hôte.
-        play.advance(dt, keys, &Setup { gear, full, clutch, lights, realistic: app.prefs.realistic, assist: app.prefs.assist, grip: app.prefs.grip });
+        play.advance(dt, keys, &Setup { gear, full, clutch, lights, physics: app.prefs.physics, assist: app.prefs.assist, grip: app.prefs.grip });
         let me = play.me;
 
         let (mut cars, mut sounds, mut mine, mut gravel) = (Vec::new(), Vec::new(), None, 0.0);
@@ -294,7 +298,7 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
             if view == hud::INSIDE && dev::view() != 0.0 {
                 camera.yaw = (dev::view() + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             }
-            let seated = head.view(app.look.model, p, &rest_nodes(), velocity, (camera.yaw, camera.pitch), dt).filter(|_| view == hud::INSIDE);
+            let seated = head.view(app.look.model, p, cars[mine.unwrap_or(0)].soft.as_ref(), &rest_nodes(), velocity, (camera.yaw, camera.pitch), dt).filter(|_| view == hud::INSIDE);
             let up = seated.map_or(Vec3::Y, |s| s.2);
             let (eye, target, fov) = match view {
                 0 => {
@@ -371,6 +375,12 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
                 ui.text(&ui.medium, line, (26.0, 160.0 + 26.0 * i as f32), 20.0, 0.0, WHITE);
             }
         }
+        let health = mine_now.health;
+        if health < 0.95 && pause.is_none() {
+            let text = format!("Moteur abîmé : {:.0} % de puissance", health * 100.0);
+            draw_rectangle(screen_width() / 2.0 - 190.0 * k, 212.0 * k, 380.0 * k, 38.0 * k, Color::new(0.02, 0.035, 0.07, 0.72));
+            ui.text(&ui.bold, &text, (screen_width() / k / 2.0, 239.0), 24.0, 0.5, Color::new(1.0, 0.55, 0.25, 1.0));
+        }
         if play.silence() > 1.5 {
             let text = format!("Pas de réponse de {host} : vérifie l'IP et le pare-feu de l'hôte (UDP {})", net::PORT);
             ui.text(&ui.medium, &text, (26.0, 220.0), 24.0, 0.0, Color::new(1.0, 0.4, 0.35, 1.0));
@@ -396,6 +406,10 @@ async fn race(app: &mut App, host: SocketAddr) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Les essais du réseau suivent le temps réel : ils attendent que les longs calculs de physique soient finis.
+#[cfg(test)]
+static PACE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 fn main() {
     engine::run("MiniBeam", game);

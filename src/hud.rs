@@ -28,8 +28,8 @@ pub struct Prefs {
     pub abs: bool,
     pub gauge: u8,
     pub view: u8,
-    /// Conduite réaliste plutôt que classique.
-    pub realistic: bool,
+    /// Conduite, voir PHYSICS.
+    pub physics: u8,
     /// Rétroviseur central.
     pub mirror: bool,
     /// Aide au redressement en conduite réaliste, de 0 à 10.
@@ -38,12 +38,15 @@ pub struct Prefs {
     pub grip: u8,
 }
 
+/// Conduites proposées : la dernière détaille carrosserie, suspension et pneus des voitures refaites.
+pub const PHYSICS: [&str; 3] = ["Classique", "Réaliste", "Simulation"];
+
 /// Gommes proposées et adhérence de chacune, comme `Prefs::grip`.
 pub const COMPOUNDS: [(&str, u8); 4] = [("Hard", 6), ("Medium", 10), ("Soft", 13), ("Hyper-soft", 16)];
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { tcs: true, abs: true, gauge: 0, view: 0, realistic: true, mirror: true, assist: 10, grip: 10 }
+        Prefs { tcs: true, abs: true, gauge: 0, view: 0, physics: 1, mirror: true, assist: 10, grip: 10 }
     }
 }
 
@@ -51,11 +54,11 @@ impl Prefs {
     pub fn parse(text: &str) -> Self {
         let mut n = text.split_whitespace().map(|w| w.parse::<u8>().ok());
         let mut next = |count: usize, default: u8| n.next().flatten().filter(|v| (*v as usize) < count).unwrap_or(default);
-        Prefs { tcs: next(2, 1) == 1, abs: next(2, 1) == 1, gauge: next(GAUGES.len(), 0), view: next(VIEWS.len(), 0), realistic: next(2, 1) == 1, mirror: next(2, 1) == 1, assist: next(11, 10), grip: next(21, 10) }
+        Prefs { tcs: next(2, 1) == 1, abs: next(2, 1) == 1, gauge: next(GAUGES.len(), 0), view: next(VIEWS.len(), 0), physics: next(PHYSICS.len(), 1), mirror: next(2, 1) == 1, assist: next(11, 10), grip: next(21, 10) }
     }
 
     pub fn save(&self) -> String {
-        format!("{} {} {} {} {} {} {} {}", self.tcs as u8, self.abs as u8, self.gauge, self.view, self.realistic as u8, self.mirror as u8, self.assist, self.grip)
+        format!("{} {} {} {} {} {} {} {}", self.tcs as u8, self.abs as u8, self.gauge, self.view, self.physics, self.mirror as u8, self.assist, self.grip)
     }
 
     /// Gomme correspondant à l'adhérence réglée.
@@ -399,10 +402,10 @@ mod tests {
 
     #[test]
     fn preferences_survive_saving_and_damaged_files() {
-        let p = Prefs { tcs: false, abs: true, gauge: 2, view: 1, realistic: false, mirror: false, assist: 4, grip: 13 };
+        let p = Prefs { tcs: false, abs: true, gauge: 2, view: 1, physics: 2, mirror: false, assist: 4, grip: 13 };
         assert_eq!(Prefs::parse(&p.save()), p);
         // Fichier d'avant la conduite réaliste
-        assert_eq!(Prefs::parse("0 1 2 1"), Prefs { realistic: true, mirror: true, assist: 10, grip: 10, ..p });
+        assert_eq!(Prefs::parse("0 1 2 1"), Prefs { physics: 1, mirror: true, assist: 10, grip: 10, ..p });
         assert_eq!(Prefs::parse(""), Prefs::default());
         assert_eq!(Prefs::parse("9 x 77 -1"), Prefs::default());
         assert_eq!((p.bits(), Prefs::default().bits()), (NO_TCS, 0));

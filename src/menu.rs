@@ -136,7 +136,7 @@ impl App {
     /// Position d'un curseur de la page Options, de 0 à 1 ; None pour les autres lignes.
     fn level(&self, row: usize) -> Option<f32> {
         match row {
-            ASSIST => self.prefs.realistic.then(|| self.prefs.assist as f32 / 10.0),
+            ASSIST => (self.prefs.physics > 0).then(|| self.prefs.assist as f32 / 10.0),
             GRIP => Some(self.prefs.grip as f32 / 20.0),
             _ => self.audio.volumes.get(row).map(|v| *v as f32 / 10.0),
         }
@@ -169,7 +169,7 @@ impl App {
         } else if (PHYSICS..=MIRROR).contains(&row) {
             let cycle = |v: &mut u8, n: usize| *v = (*v as i32 + step).rem_euclid(n as i32) as u8;
             match row {
-                PHYSICS => self.prefs.realistic = !self.prefs.realistic,
+                PHYSICS => cycle(&mut self.prefs.physics, crate::hud::PHYSICS.len()),
                 ASSIST => self.prefs.assist = (self.prefs.assist as i32 + step).clamp(0, 10) as u8,
                 COMPOUND => self.prefs.next_compound(step),
                 GRIP => self.prefs.grip = (self.prefs.grip as i32 + step).clamp(0, 20) as u8,
@@ -224,7 +224,7 @@ fn showroom(look: Look, yaw: f32, lights: f32) -> CarView {
         vec3(side, -0.022, if i < 2 { -1.3 } else { 1.3 })
     };
     let points: [Vec3; POINTS] = std::array::from_fn(|i| rot * if i < NODES { rest[i] } else { wheel(i - NODES) });
-    CarView { points, steer: 0.35, spin: [0.0; 4], look, brake: false, lights, wheel: 1.4, dials: [0.0, 0.0, 0.0] }
+    CarView { points, steer: 0.35, spin: [0.0; 4], look, brake: false, lights, wheel: 1.4, dials: [0.0, 0.0, 0.0], soft: None }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -393,8 +393,12 @@ impl Options {
             l.extend([
                 ("Plein écran".into(), Some(if app.fullscreen { "Oui" } else { "Non" }.into())),
                 ("Boîte de vitesses".into(), Some(GEARBOXES[app.controls.gearbox as usize].into())),
-                ("Physique".into(), Some(if app.prefs.realistic { "Réaliste" } else { "Classique" }.into())),
-                ("Aide au redressement".into(), Some(if app.prefs.realistic { format!("{} %", app.prefs.assist * 10) } else { "Sans effet".into() })),
+                ("Physique".into(), Some(match crate::hud::PHYSICS[app.prefs.physics as usize] {
+                    // Les autres voitures n'ont pas de structure détaillée
+                    name if app.prefs.physics == 2 && !crate::soft::exists(app.look.model) => format!("{name} (Réaliste ici)"),
+                    name => name.into(),
+                })),
+                ("Aide au redressement".into(), Some(if app.prefs.physics > 0 { format!("{} %", app.prefs.assist * 10) } else { "Sans effet".into() })),
                 ("Gomme des pneus".into(), Some(app.prefs.compound().map_or("Personnalisée", |c| COMPOUNDS[c].0).into())),
                 ("Adhérence".into(), Some(format!("{} %", app.prefs.grip as u32 * 5 + 50))),
                 ("Antipatinage (TCS)".into(), Some(if app.prefs.tcs { "Activé" } else { "Coupé" }.into())),

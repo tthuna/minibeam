@@ -104,14 +104,14 @@ pub struct Fitted {
 }
 
 /// Triangles de la carrosserie, hors accessoires.
-struct Skin<'a> {
-    vertices: &'a [Vertex],
-    indices: &'a [u32],
+pub struct Skin<'a> {
+    pub vertices: &'a [Vertex],
+    pub indices: &'a [u32],
 }
 
 impl Skin<'_> {
     /// Plus grande coordonnée `out` de la tôle au point donné dans les deux autres axes.
-    fn reach(&self, at: Vec2, flat: impl Fn(Vec3) -> Vec2, out: impl Fn(Vec3) -> f32) -> Option<f32> {
+    pub fn reach(&self, at: Vec2, flat: impl Fn(Vec3) -> Vec2, out: impl Fn(Vec3) -> f32) -> Option<f32> {
         let hits = self.indices.chunks_exact(3).filter_map(|t| {
             let p = [t[0], t[1], t[2]].map(|i| self.vertices[i as usize].pos);
             let [a, b, c] = p.map(&flat);

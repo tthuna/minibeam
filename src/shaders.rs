@@ -156,7 +156,10 @@ struct Solid {
     @location(6) dark: f32,      // ombre des creux, calculée par build_cars.py
 }
 
-@vertex fn solid(v: Vertex) -> Solid {
+@vertex fn solid(v: Vertex) -> Solid { return laid(v, object.opts.x > 0.5); }
+
+// `caged` : la tôle suit l'ossature de 40 nœuds
+fn laid(v: Vertex, caged: bool) -> Solid {
     let raw = v.normal * 255.0;
     var p = v.pos;
     var n = (raw.xyz - 128.0) / 127.0;
@@ -177,7 +180,7 @@ struct Solid {
         n = n * c + cross(k, n) * s + k * dot(k, n) * (1.0 - c);
     }
     let local = p;
-    if (object.opts.x > 0.5) {
+    if (caged) {
         // Chaque sommet suit les nœuds physiques les plus proches
         var sum = vec3f(0.0);
         var total = 0.0;
@@ -194,6 +197,21 @@ struct Solid {
 "#;
 
 const OBJECT: &str = r#"
+@group(3) @binding(0) var<uniform> nodes: array<vec4f, 256>;
+
+// Voiture simulée : chaque sommet suit les huit nœuds de sa pièce choisis par panels.rs
+@vertex fn supple(v: Vertex, @location(4) near: vec4u, @location(5) far: vec4u, @location(6) strong: vec4f, @location(7) weak: vec4f) -> Solid {
+    var out = laid(v, false);
+    var p = out.local;
+    for (var k = 0; k < 4; k++) {
+        p += nodes[near[k]].xyz * strong[k] + nodes[far[k]].xyz * weak[k];
+    }
+    out.at = object.mvp * vec4f(p, 1.0);
+    out.world = (object.model * vec4f(p, 1.0)).xyz;
+    out.bent = p;
+    return out;
+}
+
 @group(2) @binding(0) var tex: texture_2d<f32>;
 
 // Trous : feuillage, et carrosserie au-dessus des phares escamotables sortis

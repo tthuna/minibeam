@@ -23,3 +23,23 @@ pub fn keys(p: &[Vec3; POINTS], speed: f32, steer: f32) -> Option<u8> {
     let pedal = if speed < limit { THROTTLE } else if speed > limit + 1.5 { BRAKE } else { 0 };
     Some(pedal | if wanted > steer + 0.01 { LEFT } else if wanted < steer - 0.01 { RIGHT } else { 0 })
 }
+
+/// Joueurs d'essai qui foncent droit devant : MINIBEAM_BOTS="modèle modèle ...".
+pub fn bots(host: std::net::SocketAddr, physics: u8) {
+    let models = std::env::var("MINIBEAM_BOTS").unwrap_or_default();
+    for (k, model) in models.split_whitespace().filter_map(|m| m.parse().ok()).enumerate() {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400 * (k as u64 + 1)));
+            let Ok(mut play) = crate::session::Session::new(host, Look { model, paint: k as u8 + 3, wheels: 5 }) else { return };
+            let setup = crate::session::Setup { physics, assist: 10, grip: 10, ..Default::default() };
+            let mut last = std::time::Instant::now();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                let dt = last.elapsed().as_secs_f32();
+                last = std::time::Instant::now();
+                play.receive();
+                play.advance(dt, crate::dev::keys(), &setup);
+            }
+        });
+    }
+}

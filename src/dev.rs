@@ -45,6 +45,17 @@ pub fn spot(line: &[Vec3]) -> Option<(Vec3, f32)> {
     Some((p, (q.x - p.x).atan2(q.z - p.z)))
 }
 
+/// Choc d'essai après quatre secondes : MINIBEAM_RAM="km/h, degrés, mètres vers la gauche, roue à arracher".
+pub fn ram(player: usize) -> Option<(f32, f32, f32, Option<f32>)> {
+    static TICKS: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+    if TICKS[player].fetch_add(1, Ordering::Relaxed) != 240 {
+        return None;
+    }
+    let text = var("MINIBEAM_RAM").ok()?;
+    let mut n = text.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+    Some((n.next()? / 3.6, n.next()?.to_radians(), n.next().unwrap_or(0.0), n.next()))
+}
+
 /// Photo à l'image MINIBEAM_FRAMES, puis MINIBEAM_SHOTS autres, toutes les MINIBEAM_EVERY images, si ce réglage est donné ; vrai quand elle est prise.
 pub fn shot() -> bool {
     static FRAME: AtomicU32 = AtomicU32::new(0);

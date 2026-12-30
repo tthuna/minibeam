@@ -2,6 +2,7 @@
 
 use crate::physics::{NODES, POINTS};
 use crate::render::car_frame;
+use crate::soft::SoftState;
 use glam::{vec3, Mat3, Quat, Vec3};
 
 /// Hauteur du plancher physique au-dessus du sol (RIDE dans build_cars.py).
@@ -50,7 +51,7 @@ impl Head {
     }
 
     /// Œil, point visé et verticale du conducteur ; `yaw` et `pitch` : regard tourné à la souris.
-    pub fn view(&mut self, model: u8, p: &[Vec3; POINTS], rest: &[Vec3; NODES], velocity: Vec3, (yaw, pitch): (f32, f32), dt: f32) -> Option<(Vec3, Vec3, Vec3)> {
+    pub fn view(&mut self, model: u8, p: &[Vec3; POINTS], soft: Option<&SoftState>, rest: &[Vec3; NODES], velocity: Vec3, (yaw, pitch): (f32, f32), dt: f32) -> Option<(Vec3, Vec3, Vec3)> {
         let seat = driver(model)?;
         let frame = car_frame(p, rest);
         let axes = Mat3::from_mat4(frame);
@@ -62,7 +63,8 @@ impl Head {
             sum += (*now - frame.transform_point3(*before)) * near;
             total += near;
         }
-        let eye = frame.transform_point3(seat + self.lean) + sum / total;
+        let pushed = soft.map_or(sum / total, |s| frame.transform_vector3(s.offset(model, seat)));
+        let eye = frame.transform_point3(seat + self.lean) + pushed;
         let high = (-0.10 - pitch).clamp(-1.2, 1.2);
         // Regard un peu tourné vers le milieu de la voiture, comme au volant
         let ahead = Quat::from_rotation_y((yaw - seat.x * 0.20).clamp(-2.0, 2.0)) * vec3(0.0, high.sin(), high.cos());
@@ -84,7 +86,7 @@ mod tests {
     fn driver_sits_on_the_right_side_and_looks_ahead() {
         let rest = rest_nodes();
         for (model, seat) in DRIVERS {
-            let (eye, target, up) = Head::default().view(model, &parked(), &rest, Vec3::ZERO, (0.0, 0.0), 0.016).unwrap();
+            let (eye, target, up) = Head::default().view(model, &parked(), None, &rest, Vec3::ZERO, (0.0, 0.0), 0.016).unwrap();
             assert!(eye.distance(seat - Vec3::Y * RIDE) < 1e-3 && up.y > 0.999);
             assert!((target - eye).normalize().z > 0.98);
             assert_eq!(eye.x > 0.0, model >= 16); // volant à gauche pour les Volvo seulement
@@ -98,7 +100,7 @@ mod tests {
         let mut run = |push: f32, time: f32| {
             for _ in 0..(time * 60.0) as usize {
                 speed += push / 60.0;
-                head.view(4, &parked(), &rest, Vec3::Z * speed, (0.0, 0.0), 1.0 / 60.0);
+                head.view(4, &parked(), None, &rest, Vec3::Z * speed, (0.0, 0.0), 1.0 / 60.0);
             }
             head.lean
         };

@@ -3,6 +3,7 @@
 
 use crate::physics::{Car, Look, POINTS, REVERSE, SPECS};
 use crate::props::{Moved, Place};
+use crate::soft::{self, SoftState, PARTS};
 use crate::track::{self, MAPS};
 use glam::{vec3, Quat, Vec3};
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ pub const PORT: u16 = if cfg!(debug_assertions) { 7778 } else { 7777 };
 pub const MAX_PLAYERS: usize = 8;
 /// Rang qui désigne l'hôte lui-même, quand il annonce la place d'un objet.
 pub const HOST: usize = MAX_PLAYERS;
-const MAGIC: &[u8; 3] = b"MBF";
+const MAGIC: &[u8; 3] = b"MBG";
 /// Octet qui suit la magie : nature du paquet.
 const JOIN: u8 = b'J';
 const WELCOME: u8 = b'W';
@@ -66,6 +67,8 @@ pub struct Snapshot {
     /// Aller-retour entre ce joueur et l'hôte, en secondes.
     pub ping: f32,
     pub points: [Vec3; POINTS],
+    /// Carrosserie détaillée, en simulation.
+    pub soft: Option<SoftState>,
 }
 
 impl Snapshot {
@@ -87,6 +90,7 @@ impl Snapshot {
             front_torque: car.front_torque,
             ping,
             points: car.points(),
+            soft: car.soft_state(),
         }
     }
 }
@@ -114,7 +118,95 @@ pub fn encode(s: &Snapshot) -> Vec<u8> {
             out.extend(((v * 1000.0) as i16).to_le_bytes());
         }
     }
+    if let Some(soft) = &s.soft {
+        encode_soft(soft, &s.points, &mut out);
+    }
     out
+}
+
+/// Écarts plus petits que celui-ci : invisibles, ils ne sont pas envoyés.
+const SLIGHT: f32 = 0.0015;
+/// Pas des grands écarts, en millimètres : ils tiennent aussi sur un octet.
+const COARSE: f32 = 7.0;
+
+/// Carrosserie détaillée : roues arrachées, moteur, place des morceaux ouverts, axes des roues, puis écart des
+/// nœuds en millimètres, sur zéro, un ou deux octets par axe selon leur ampleur. Une voiture intacte tient en quelques octets.
+fn encode_soft(s: &SoftState, points: &[Vec3; POINTS], out: &mut Vec<u8>) {
+    let short = |v: f32| ((v * 32767.0) as i16).to_le_bytes();
+    out.extend([(0..4).map(|w| (s.lost[w] as u8) << w).sum(), (s.health * 255.0) as u8]);
+    for p in &s.place[1..] {
+        out.push(p.map_or(0, |p| 1 + p.loose as u8));
+        if let Some(p) = p {
+            p.at.to_array().iter().for_each(|v| out.extend(v.to_le_bytes()));
+            p.turn.to_array().iter().for_each(|v| out.extend(short(*v)));
+        }
+    }
+    s.axles.iter().flat_map(|a| a.to_array()).for_each(|v| out.extend(short(v)));
+    // Une roue arrachée peut être loin de la voiture
+    for w in (0..4).filter(|w| s.lost[*w]) {
+        points[POINTS - 4 + w].to_array().iter().for_each(|v| out.extend(v.to_le_bytes()));
+    }
+    out.push(s.delta.len() as u8);
+    let size = |d: &Vec3| match d.abs().max_element() {
+        m if m < SLIGHT => 0u8,
+        m if m < 0.127 => 1,
+        m if m < 0.127 * COARSE => 2,
+        _ => 3,
+    };
+    out.extend(s.delta.chunks(4).map(|c| c.iter().enumerate().map(|(k, d)| size(d) << (2 * k)).sum::<u8>()));
+    for d in &s.delta {
+        for v in d.to_array().map(|v| v * 1000.0) {
+            match size(d) {
+                0 => {}
+                1 => out.push(v.round() as i8 as u8),
+                2 => out.push((v / COARSE).round() as i8 as u8),
+                _ => out.extend((v as i16).to_le_bytes()),
+            }
+        }
+    }
+}
+
+/// Lit `encode_soft` ; rien si la suite d'octets n'est pas exactement celle attendue.
+fn decode_soft(b: &[u8], points: &mut [Vec3; POINTS]) -> Option<SoftState> {
+    let mut at = 0;
+    let mut take = |n: usize| {
+        at += n;
+        b.get(at - n..at)
+    };
+    let short = |b: &[u8]| i16::from_le_bytes([b[0], b[1]]) as f32;
+    let head = take(2)?;
+    let mut s = SoftState { lost: std::array::from_fn(|w| head[0] >> w & 1 != 0), health: head[1] as f32 / 255.0, ..Default::default() };
+    for part in 1..PARTS {
+        let kind = take(1)?[0];
+        if kind > 0 {
+            let at = vector(take(12)?, 0)?;
+            let q = take(8)?;
+            let turn = Quat::from_xyzw(short(q), short(&q[2..]), short(&q[4..]), short(&q[6..])) / 32767.0;
+            s.place[part] = (turn.length() > 0.5).then(|| soft::Place { loose: kind == 2, at, turn: turn.normalize() });
+        }
+    }
+    for axle in &mut s.axles {
+        let a = take(6)?;
+        *axle = (vec3(short(a), short(&a[2..]), short(&a[4..])) / 32767.0).try_normalize()?;
+    }
+    for w in 0..4 {
+        if s.lost[w] {
+            points[POINTS - 4 + w] = vector(take(12)?, 0)?;
+        }
+    }
+    let count = take(1)?[0] as usize;
+    let sizes = take(count.div_ceil(4))?;
+    for i in 0..count {
+        s.delta.push(match sizes[i / 4] >> (2 * (i % 4)) & 3 {
+            0 => Vec3::ZERO,
+            size @ 1..=2 => Vec3::from_array(take(3)?.first_chunk::<3>()?.map(|v| v as i8 as f32 / 1000.0)) * if size == 2 { COARSE } else { 1.0 },
+            _ => {
+                let d = take(6)?;
+                vec3(short(d), short(&d[2..]), short(&d[4..])) / 1000.0
+            }
+        });
+    }
+    (at == b.len()).then_some(s)
 }
 
 /// Les octets viennent du réseau : tout modèle inconnu est refusé.
@@ -141,12 +233,19 @@ fn known_map(m: u8) -> Option<u8> {
 }
 
 fn decode(b: &[u8]) -> Option<Snapshot> {
-    if b.len() != STATE_LEN || b[4] as usize >= MAX_PLAYERS {
+    if b.len() < STATE_LEN || b[4] as usize >= MAX_PLAYERS {
         return None;
     }
     let origin = vector(b, HEADER)?;
     let mm = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 1000.0;
+    let mut points = std::array::from_fn(|p| {
+        let i = HEADER + 12 + p * 6;
+        origin + vec3(mm(i), mm(i + 2), mm(i + 4))
+    });
+    let soft = if b.len() > STATE_LEN { Some(decode_soft(&b[STATE_LEN..], &mut points)?) } else { None };
     Some(Snapshot {
+        points,
+        soft,
         car: b[4] as usize,
         tick: u32::from_le_bytes(word(b, 5)),
         steer: Some(float(b, 9)).filter(|s| s.abs() < 2.0)?,
@@ -162,10 +261,6 @@ fn decode(b: &[u8]) -> Option<Snapshot> {
         shifting: b[21] & LIT != 0,
         front_torque: b[22] as f32 / 4.0,
         ping: b[23] as f32 / 500.0,
-        points: std::array::from_fn(|p| {
-            let i = HEADER + 12 + p * 6;
-            origin + vec3(mm(i), mm(i + 2), mm(i + 4))
-        }),
     })
 }
 
@@ -452,7 +547,7 @@ mod tests {
             bad[at] = value;
             assert!(read(&bad).is_none());
         }
-        assert!(read(&encode(&s)[..60]).is_none() && read(b"MBF").is_none() && read(b"").is_none());
+        assert!(read(&encode(&s)[..60]).is_none() && read(b"MBG").is_none() && read(b"").is_none());
         assert!(read(&blow(1, Vec3::splat(f32::NAN), Vec3::ZERO)).is_none() && read(&blow(1, Vec3::X * 9e4, Vec3::ZERO)).is_none());
         assert!(matches!(read(&blow(1, Vec3::X * 9e3, Vec3::Y)), Some(News::Blow { with: 1, .. })));
         let moved = |id: u16| Moved { id, place: Place { pos: vec3(1.5, 2.0, -300.25), rot: Quat::from_rotation_y(0.7) }, touched: id % 2 == 0, home: id == 3 };
@@ -466,6 +561,37 @@ mod tests {
         }
         assert!(sent.iter().zip(&back).all(|(a, b)| (a.id, a.touched, a.home, a.place.pos) == (b.id, b.touched, b.home, b.place.pos) && a.place.rot.dot(b.place.rot) > 0.99999));
         assert!(read(&packets[0][..40]).is_none());
+    }
+
+    #[test]
+    fn a_wrecked_car_travels_whole_in_one_packet() {
+        use crate::physics::Obb;
+        let wall = Obb::new(vec3(0.7, 1.0, 9.0), vec3(1.6, 4.0, 1.0), glam::Mat3::IDENTITY);
+        let mut sim = Sim::new(crate::track::Track::flat(vec![wall]), 1);
+        sim.drop_at(0, Vec3::ZERO, Vec3::Z);
+        let intact = {
+            let car = sim.cars[0].as_mut().unwrap();
+            car.look.model = 4;
+            car.set_physics(2);
+            encode(&Snapshot::of(car, 0, 1, 0, 0.0)).len()
+        };
+        sim.cars[0].as_mut().unwrap().throw(Vec3::Z * 40.0);
+        let mut largest = 0;
+        for tick in 0..240 {
+            sim.tick();
+            let s = Snapshot::of(sim.cars[0].as_ref().unwrap(), 0, tick, 0, 0.0);
+            let sent = encode(&s);
+            largest = largest.max(sent.len());
+            let Some(News::Car(d)) = read(&sent) else { panic!("tick {tick}") };
+            let (a, b) = (s.soft.unwrap(), d.soft.unwrap());
+            assert!(a.delta.iter().zip(&b.delta).all(|(a, b)| a.distance(*b) < 0.007) && a.lost == b.lost);
+            assert!(a.place.iter().zip(&b.place).all(|(a, b)| a.is_some() == b.is_some() && a.zip(*b).is_none_or(|(a, b)| a.loose == b.loose && a.at.distance(b.at) < 1e-3 && a.turn.dot(b.turn).abs() > 0.9999)));
+            assert!(s.points.iter().zip(&d.points).all(|(a, b)| a.distance(*b) < 0.004));
+            assert!(read(&sent[..sent.len() - 1]).is_none());
+        }
+        let car = sim.cars[0].as_ref().unwrap().soft_state().unwrap();
+        println!("paquet : {intact} octets intacte, {largest} au plus ; détachés {:?}, roues {:?}", car.place.map(|p| p.is_some_and(|p| p.loose)), car.lost);
+        assert!(intact < 420 && largest < 1400 && car.place.iter().flatten().count() > 0);
     }
 
     #[test]

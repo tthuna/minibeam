@@ -3,8 +3,10 @@
 use crate::engine::{bytes, color, entry, pass, Gpu, Image, SCREEN_SAMPLES};
 use crate::lamps::{self, Fitted};
 use crate::physics::{center, node, forward, rest_nodes, wheel_frame, Look, NODES, POINTS, SPECS};
+use crate::panels::{self, Bond};
 use crate::props::{Spot, KINDS};
 use crate::shaders;
+use crate::soft::{self, SoftState, BODY};
 use crate::track::{self, Track, BLOCK, COLUMNS, MAPS, TILE};
 use glam::{vec3, vec4, IVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 use std::cell::RefCell;
@@ -149,6 +151,8 @@ pub struct CarView {
     pub wheel: f32,
     /// Valeurs des aiguilles : km/h, tr/min et bars.
     pub dials: [f32; 3],
+    /// Carrosserie détaillée, en simulation.
+    pub soft: Option<SoftState>,
 }
 
 pub struct Scene<'a> {
@@ -234,6 +238,9 @@ struct PostUniforms {
     cars: [Vec4; 16],
 }
 const POST_STRIDE: usize = size_of::<PostUniforms>().next_multiple_of(256);
+/// Place d'une voiture dans le tampon des nœuds détaillés, et nombre de voitures.
+const SOFT_STRIDE: usize = 256 * size_of::<Vec4>();
+const MAX_SOFT: usize = 8;
 /// Étapes du post-traitement : occlusion, six pour la lueur, image finale.
 const POST_STEPS: usize = 8;
 
@@ -248,6 +255,8 @@ struct ViewPipelines {
     sky: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
     glazing: wgpu::RenderPipeline,
+    /// Les mêmes pour une carrosserie détaillée : opaque et vitres.
+    supple: [wgpu::RenderPipeline; 2],
 }
 
 /// Cibles de rendu, recréées quand la fenêtre ou les réglages changent.
@@ -288,6 +297,22 @@ struct CarModel {
     /// Phares escamotables.
     blocks: Option<Mesh>,
     moving: Vec<Moving>,
+    /// La même découpée en morceaux, faite quand une voiture simulée apparaît.
+    pieces: Option<Pieces>,
+    /// Découpe en cours : elle prend plus d'une seconde, l'image n'attend pas.
+    cutting: Option<std::thread::JoinHandle<Option<Cutting>>>,
+}
+
+/// Voiture découpée, et attaches de ses phares escamotables.
+type Cutting = (panels::Pieces, Option<Vec<Bond>>);
+
+struct Pieces {
+    mesh: Mesh,
+    bonds: wgpu::Buffer,
+    /// Morceau de chaque groupe du maillage.
+    owners: Vec<usize>,
+    /// Attaches des phares escamotables.
+    blocks: Option<wgpu::Buffer>,
 }
 
 /// Pièce mobile de l'habitacle, tirée du premier triangle de son groupe.
@@ -328,6 +353,8 @@ struct Call<'a> {
     range: std::ops::Range<u32>,
     texture: &'a wgpu::BindGroup,
     offset: u32,
+    /// Attaches aux nœuds, et place de la voiture dans le tampon de ceux-ci.
+    soft: Option<(&'a wgpu::Buffer, u32)>,
     clear: bool,
 }
 
@@ -335,6 +362,7 @@ struct Layouts {
     view: wgpu::BindGroupLayout,
     object: wgpu::BindGroupLayout,
     texture: wgpu::BindGroupLayout,
+    soft: wgpu::BindGroupLayout,
     ground: wgpu::BindGroupLayout,
     post: wgpu::BindGroupLayout,
 }
@@ -349,7 +377,10 @@ pub struct Renderer {
     gpu: Rc<Gpu>,
     layouts: Layouts,
     shaders: Shaders,
-    shadow_pipeline: wgpu::RenderPipeline,
+    /// Ombres : objets, puis carrosseries détaillées.
+    shadow_pipelines: [wgpu::RenderPipeline; 2],
+    /// Écarts des nœuds de chaque voiture simulée.
+    softs: (wgpu::Buffer, wgpu::BindGroup),
     mirror_pipelines: ViewPipelines,
     ao_pipeline: wgpu::RenderPipeline,
     glow_pipeline: wgpu::RenderPipeline,
@@ -416,6 +447,7 @@ impl Layouts {
             view: layout(&[uniform(size_of::<ViewUniforms>(), false), depth, image, smooth, compare]),
             object: layout(&[uniform(size_of::<ObjectUniforms>(), true)]),
             texture: layout(&[image]),
+            soft: layout(&[uniform(SOFT_STRIDE, true)]),
             ground: layout(&[&[uniform(size_of::<GroundUniforms>(), false)][..], &[image; 9]].concat()),
             post: layout(&[uniform(size_of::<PostUniforms>(), true), smooth, image, image, image, image]),
         }
@@ -429,6 +461,8 @@ struct Recipe<'a> {
     layouts: &'a [&'a wgpu::BindGroupLayout],
     /// Lit des sommets, au lieu de couvrir toute l'image.
     mesh: bool,
+    /// Lit aussi les attaches d'une carrosserie détaillée.
+    supple: bool,
     color: Option<wgpu::ColorTargetState>,
     samples: u32,
     depth: Option<wgpu::DepthStencilState>,
@@ -438,12 +472,14 @@ fn pipeline(gpu: &Gpu, r: Recipe) -> wgpu::RenderPipeline {
     let layouts: Vec<_> = r.layouts.iter().map(|l| Some(*l)).collect();
     let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &layouts, immediate_size: 0 });
     let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm16x4, 3 => Unorm8x4];
-    let vertices = [Some(wgpu::VertexBufferLayout { array_stride: size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes })];
+    let bonds = wgpu::vertex_attr_array![4 => Uint8x4, 5 => Uint8x4, 6 => Unorm16x4, 7 => Unorm16x4];
+    let slot = |stride: usize, attributes| Some(wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes });
+    let vertices = [slot(size_of::<Vertex>(), &attributes[..]), slot(size_of::<Bond>(), &bonds[..])];
     let targets = [r.color];
     gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(r.stages.1),
         layout: Some(&layout),
-        vertex: wgpu::VertexState { module: r.module, entry_point: Some(r.stages.0), compilation_options: Default::default(), buffers: if r.mesh { &vertices } else { &[] } },
+        vertex: wgpu::VertexState { module: r.module, entry_point: Some(r.stages.0), compilation_options: Default::default(), buffers: &vertices[..r.mesh as usize + r.supple as usize] },
         fragment: Some(wgpu::FragmentState { module: r.module, entry_point: Some(r.stages.1), compilation_options: Default::default(), targets: if targets[0].is_some() { &targets } else { &[] } }),
         primitive: Default::default(),
         depth_stencil: r.depth,
@@ -472,13 +508,18 @@ impl ViewPipelines {
         let veil = Some(wgpu::ColorTargetState { format, blend: Some(over), write_mask: ColorWrites::COLOR });
         let layered = wgpu::BlendState { color: BlendComponent { src_factor: BlendFactor::One, ..over.color }, ..over };
         let glass = Some(wgpu::ColorTargetState { format, blend: Some(layered), write_mask: ColorWrites::COLOR });
+        let detailed = [&l.view, &l.object, &l.texture, &l.soft];
         ViewPipelines {
-            object: pipeline(gpu, Recipe { module: &shaders.object, stages: ("solid", "surface"), layouts: &objects, mesh: true, color: opaque(), samples, depth: near() }),
-            terrain: pipeline(gpu, Recipe { module: &shaders.terrain, stages: ("solid", "terrain"), layouts: &ground, mesh: true, color: opaque(), samples, depth: near() }),
-            sky: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("dome", "sky"), layouts: &[&l.view], mesh: false, color: opaque(), samples, depth: depth(false, LessEqual, Default::default()) }),
-            glazing: pipeline(gpu, Recipe { module: &shaders.object, stages: ("solid", "glazing"), layouts: &objects, mesh: true, color: glass, samples, depth: depth(false, LessEqual, Default::default()) }),
+            supple: [
+                pipeline(gpu, Recipe { module: &shaders.object, stages: ("supple", "surface"), layouts: &detailed, mesh: true, supple: true, color: opaque(), samples, depth: near() }),
+                pipeline(gpu, Recipe { module: &shaders.object, stages: ("supple", "glazing"), layouts: &detailed, mesh: true, supple: true, color: glass.clone(), samples, depth: depth(false, LessEqual, Default::default()) }),
+            ],
+            object: pipeline(gpu, Recipe { module: &shaders.object, stages: ("solid", "surface"), layouts: &objects, mesh: true, supple: false, color: opaque(), samples, depth: near() }),
+            terrain: pipeline(gpu, Recipe { module: &shaders.terrain, stages: ("solid", "terrain"), layouts: &ground, mesh: true, supple: false, color: opaque(), samples, depth: near() }),
+            sky: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("dome", "sky"), layouts: &[&l.view], mesh: false, supple: false, color: opaque(), samples, depth: depth(false, LessEqual, Default::default()) }),
+            glazing: pipeline(gpu, Recipe { module: &shaders.object, stages: ("solid", "glazing"), layouts: &objects, mesh: true, supple: false, color: glass, samples, depth: depth(false, LessEqual, Default::default()) }),
             // Les bouffées de fumée sont masquées par le décor, mais ne se masquent pas entre elles.
-            sprite: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("puff", "sprite"), layouts: &[&l.view], mesh: true, color: veil, samples, depth: depth(false, LessEqual, Default::default()) }),
+            sprite: pipeline(gpu, Recipe { module: &shaders.sky, stages: ("puff", "sprite"), layouts: &[&l.view], mesh: true, supple: false, color: veil, samples, depth: depth(false, LessEqual, Default::default()) }),
         }
     }
 }
@@ -537,6 +578,11 @@ fn load_mesh(gpu: &Gpu, b: &[u8]) -> Mesh {
 }
 
 type Groups = Vec<(u32, i32, i32)>;
+
+/// Maillage d'une voiture tel que le fichier le donne.
+pub fn raw_mesh(model: usize) -> (Vec<Vertex>, Vec<u32>, Groups) {
+    read_mesh(CARS[model].0)
+}
 
 pub fn car_mesh(model: usize) -> (Vec<Vertex>, Vec<u32>, Groups) {
     let (mut v, i, groups) = read_mesh(CARS[model].0);
@@ -716,18 +762,22 @@ impl Renderer {
         let layouts = Layouts::new(&gpu);
         let shaders = Shaders { object: gpu.shader(&shaders::object()), terrain: gpu.shader(&shaders::terrain()), sky: gpu.shader(&shaders::sky()) };
         let bias = wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 };
-        let shadow_pipeline = pipeline(&gpu, Recipe {
-            module: &shaders.object,
-            stages: ("solid", "silhouette"),
-            layouts: &[&layouts.view, &layouts.object, &layouts.texture],
-            mesh: true,
-            color: None,
-            samples: 1,
-            depth: depth(true, wgpu::CompareFunction::LessEqual, bias),
+        let shadow_pipelines = [false, true].map(|supple| {
+            pipeline(&gpu, Recipe {
+                module: &shaders.object,
+                stages: (if supple { "supple" } else { "solid" }, "silhouette"),
+                layouts: &[&layouts.view, &layouts.object, &layouts.texture, &layouts.soft][..3 + supple as usize],
+                mesh: true,
+                supple,
+                color: None,
+                samples: 1,
+                depth: depth(true, wgpu::CompareFunction::LessEqual, bias),
+            })
         });
+        let softs = gpu.empty_buffer(SOFT_STRIDE * MAX_SOFT, wgpu::BufferUsages::UNIFORM);
         let effects = gpu.shader(&shaders::post());
         let post = |stage, format: wgpu::TextureFormat, samples| {
-            pipeline(&gpu, Recipe { module: &effects, stages: ("corner", stage), layouts: &[&layouts.post], mesh: false, color: Some(format.into()), samples, depth: None })
+            pipeline(&gpu, Recipe { module: &effects, stages: ("corner", stage), layouts: &[&layouts.post], mesh: false, supple: false, color: Some(format.into()), samples, depth: None })
         };
         let sampler = |wrap, sharpness: u16, compare| {
             let smooth = wgpu::FilterMode::Linear;
@@ -750,7 +800,8 @@ impl Renderer {
         let mirror_image = gpu.target(MIRROR_SIZE, MIRROR, 1);
         Renderer {
             rear_view: skin(&mirror_image),
-            shadow_pipeline,
+            shadow_pipelines,
+            softs: { let g = group(&gpu, &layouts.soft, &[window(&softs, SOFT_STRIDE)]); (softs, g) },
             mirror_pipelines: ViewPipelines::new(&gpu, &shaders, &layouts, MIRROR, 1),
             ao_pipeline: post("occlusion", HDR, 1),
             glow_pipeline: post("glow", HDR, 1),
@@ -796,8 +847,35 @@ impl Renderer {
                 });
                 let body = group(&self.gpu, &self.layouts.texture, &[wgpu::BindingResource::TextureView(&texture(&self.gpu, CARS[model].1))]);
                 let moving = groups.extract_if(.., |g| (WHEEL..=REAR_VIEW).contains(&g.0)).map(|g| Moving::read(&v, &i, &g)).collect();
-                self.cars[model] = Some(CarModel { mesh: upload(&self.gpu, &v, &i, groups), body, lamps, blocks, moving });
+                self.cars[model] = Some(CarModel { mesh: upload(&self.gpu, &v, &i, groups), body, lamps, blocks, moving, pieces: None, cutting: None });
             }
+        }
+        for model in wanted.iter().filter(|c| c.soft.is_some()).map(|c| c.look.model as usize % CARS.len()) {
+            let Some(car) = self.cars[model].as_mut().filter(|c| c.pieces.is_none()) else { continue };
+            if !soft::exists(model as u8) {
+                continue;
+            }
+            let Some(work) = car.cutting.take() else {
+                let blocks: Option<Vec<Vec3>> = car.lamps.blocks.as_ref().map(|b| b.vertices.iter().map(|v| v.pos).collect());
+                car.cutting = Some(std::thread::spawn(move || {
+                    let (v, i, groups) = car_mesh(model);
+                    let bonds = blocks.map(|b| b.iter().map(|p| panels::bond(model as u8, BODY, *p)).collect());
+                    Some((panels::cut(model as u8, &v, &i, &groups)?, bonds))
+                }));
+                continue;
+            };
+            if !work.is_finished() {
+                car.cutting = Some(work);
+                continue;
+            }
+            let Some((p, blocks)) = work.join().ok().flatten() else { continue };
+            let use_ = wgpu::BufferUsages::VERTEX;
+            car.pieces = Some(Pieces {
+                mesh: upload(&self.gpu, &p.vertices, &p.indices, p.groups.iter().map(|g| (g.1, g.2, g.3)).collect()),
+                bonds: self.gpu.buffer(&p.bonds, use_),
+                owners: p.groups.iter().map(|g| g.0).collect(),
+                blocks: blocks.map(|b| self.gpu.buffer(&b, use_)),
+            });
         }
         for model in 0..CARS.len() {
             let used = wanted.iter().any(|c| c.look.model as usize % CARS.len() == model);
@@ -851,7 +929,10 @@ impl Renderer {
             let place = |local: Vec3| {
                 let corner = [0, 1].map(|y| node(if local.x < 0.0 { 0 } else { 2 }, y, if local.z < 0.0 { 0 } else { 5 }));
                 let pushed: Vec3 = corner.iter().map(|&n| car.points[n] - frame.transform_point3(rest[n])).sum();
-                frame.transform_point3(local) + pushed * 0.5
+                match &car.soft {
+                    Some(s) => frame.transform_point3(local + s.offset(car.look.model, local)),
+                    None => frame.transform_point3(local) + pushed * 0.5,
+                }
             };
             let l = model.lamps.lamp;
             let (left, right) = (place(l), place(vec3(-l.x, l.y, l.z)));
@@ -925,6 +1006,11 @@ impl Renderer {
         let (camera, rays) = view_matrices(scene, aspect);
         let mirror = scene.mirror.as_ref().map(|m| Scene { eye: m.eye, target: m.target, fov: m.fov, hidden: m.hidden, mirror: None, up: Vec3::Y, inside: None, ..*scene });
 
+        for (k, soft) in scene.cars.iter().take(MAX_SOFT).enumerate().filter_map(|(k, c)| Some((k, c.soft.as_ref()?))) {
+            let delta: Vec<Vec4> = soft.delta.iter().take(256).map(|d| d.extend(0.0)).collect();
+            gpu.queue.write_buffer(&self.softs.0, (k * SOFT_STRIDE) as u64, bytes(&delta));
+        }
+
         // D'abord tout ce qu'il y a à dessiner, pour n'envoyer les réglages qu'une fois
         let mut data = Vec::new();
         let shadows = self.calls(&mut data, cars, place, scene, light, true);
@@ -971,9 +1057,8 @@ impl Renderer {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut p = encoder.begin_render_pass(&pass(&[], Some(&targets.shadow)));
-            p.set_pipeline(&self.shadow_pipeline);
             p.set_bind_group(0, &view_group(0), &[]);
-            draw_calls(&mut p, objects, &shadows, false);
+            draw_calls(&mut p, objects, &self.softs.1, &shadows, [&self.shadow_pipelines[0], &self.shadow_pipelines[1]], false);
         }
         let far = |r| Some(wgpu::Color { r, g: 0.0, b: 0.0, a: 5000.0 });
         for (slot, calls, ground, camera, sprites) in &lists {
@@ -989,8 +1074,7 @@ impl Renderer {
             };
             let mut p = encoder.begin_render_pass(&pass(&colors, Some(depth)));
             p.set_bind_group(0, &view_group(*slot), &[]);
-            p.set_pipeline(&pipelines.object);
-            draw_calls(&mut p, objects, calls, false);
+            draw_calls(&mut p, objects, &self.softs.1, calls, [&pipelines.object, &pipelines.supple[0]], false);
             if let Some(place) = place {
                 p.set_pipeline(&pipelines.terrain);
                 p.set_bind_group(1, objects, &[*ground]);
@@ -1005,8 +1089,7 @@ impl Renderer {
                 p.set_pipeline(&pipelines.sky);
                 p.draw(0..3, 0..1);
             }
-            p.set_pipeline(&pipelines.glazing);
-            draw_calls(&mut p, objects, calls, true);
+            draw_calls(&mut p, objects, &self.softs.1, calls, [&pipelines.glazing, &pipelines.supple[1]], true);
             if *sprites > 0 {
                 p.set_pipeline(&pipelines.sprite);
                 p.set_vertex_buffer(0, self.sprites.0.slice(..));
@@ -1100,7 +1183,7 @@ impl Renderer {
             if scene.hidden == Some(id) && !shadow {
                 continue;
             }
-            let Some(CarModel { mesh, body, lamps, blocks, moving }) = &cars[car.look.model as usize % CARS.len()] else { continue };
+            let Some(CarModel { mesh, body, lamps, blocks, moving, pieces, .. }) = &cars[car.look.model as usize % CARS.len()] else { continue };
             let model = car_frame(&car.points, &rest);
             let inverse = model.inverse();
             let paint = PAINTS[car.look.paint as usize % PAINTS.len()].1;
@@ -1121,10 +1204,29 @@ impl Renderer {
                 uniforms.hinge = vec4(b.hinge.x, b.hinge.y, 0.0, 1.0);
                 uniforms.hole = Vec4::from_array(b.rect);
             }
-            add(&mut calls, mesh, push(data, uniforms), skin, &base);
+            // Voiture simulée : chaque morceau à sa place, avec ses propres nœuds
+            let soft = car.soft.as_ref().zip(pieces.as_ref()).filter(|(s, _)| id < MAX_SOFT && soft::template(car.look.model).is_some_and(|t| t.count() == s.delta.len()));
+            let slot = (id * SOFT_STRIDE) as u32;
+            let mesh = soft.map_or(mesh, |s| &s.1.mesh);
+            let bonds = soft.map(|s| (&s.1.bonds, slot));
+            if let Some((state, pieces)) = soft {
+                let mut offsets = [None; soft::PARTS];
+                for (&(texture, first, count), &part) in pieces.mesh.groups.iter().zip(&pieces.owners) {
+                    let offset = *offsets[part].get_or_insert_with(|| {
+                        let model = state.place[part].map_or(model, |p| p.matrix(model));
+                        push(data, ObjectUniforms { mvp: base * model, model, ..uniforms })
+                    });
+                    calls.push(Call { mesh: &pieces.mesh, range: first as u32..(first + count) as u32, texture: skin(texture), offset, soft: bonds, clear: texture == CLEAR_PARTS });
+                }
+            } else {
+                add(&mut calls, mesh, push(data, uniforms), skin, &base);
+            }
             if let Some((b, blocks)) = lifted {
                 uniforms.hinge = vec4(b.hinge.x, b.hinge.y, b.angle * raised, 0.0);
+                let from = calls.len();
                 add(&mut calls, blocks, push(data, uniforms), skin, &base);
+                let bonds = soft.and_then(|s| Some((s.1.blocks.as_ref()?, slot)));
+                calls[from..].iter_mut().for_each(|c| c.soft = bonds);
             }
             let near = center(&car.points).distance_squared(scene.eye) < MOVING_REACH * MOVING_REACH;
             for part in moving.iter().filter(|m| near && (!shadow || m.group == WHEEL)) {
@@ -1133,14 +1235,23 @@ impl Renderer {
                 uniforms.pivot = part.pivot.extend(part.angle(car));
                 uniforms.axis = part.axis.extend(if live { 2.0 } else { flag(scene.inside == Some(id)) });
                 let texture = if live { &self.rear_view } else { &self.white };
-                calls.push(Call { mesh, range: part.range.clone(), texture, offset: push(data, uniforms), clear: false });
+                calls.push(Call { mesh, range: part.range.clone(), texture, offset: push(data, uniforms), soft: bonds, clear: false });
             }
 
             let rim = &self.rims[car.look.wheels as usize % self.rims.len()];
             for wheel in 0..4 {
                 let (fwd, up) = wheel_frame(&car.points, wheel, car.steer);
                 let (sin, cos) = car.spin[wheel].sin_cos();
-                let left = up.cross(fwd);
+                let mut left = up.cross(fwd);
+                let mut up = up;
+                let mut fwd = fwd;
+                if let Some(s) = &car.soft {
+                    // Roue simulée : son axe est connu, même tordu ou arraché
+                    let axle = if s.lost[wheel] { s.axles[wheel] } else { model.transform_vector3(s.axles[wheel]) };
+                    left = axle * if wheel % 2 == 1 { 1.0 } else { -1.0 };
+                    fwd = left.cross(if s.lost[wheel] { Vec3::Y } else { up }).try_normalize().unwrap_or(left.any_orthonormal_vector());
+                    up = fwd.cross(left);
+                }
                 let out = if wheel % 2 == 1 { left } else { -left };
                 let y = up * cos + fwd * sin;
                 let model = Mat4::from_translation(car.points[NODES + wheel]) * Mat4::from_mat3(Mat3::from_cols(out, y, out.cross(y)));
@@ -1152,8 +1263,18 @@ impl Renderer {
 }
 
 /// Dessine les morceaux opaques, ou les transparents.
-fn draw_calls(p: &mut wgpu::RenderPass, objects: &wgpu::BindGroup, calls: &[Call], clear: bool) {
+/// `pipelines` : pour les objets rigides ou de l'ancien moteur, puis pour les carrosseries détaillées.
+fn draw_calls(p: &mut wgpu::RenderPass, objects: &wgpu::BindGroup, softs: &wgpu::BindGroup, calls: &[Call], pipelines: [&wgpu::RenderPipeline; 2], clear: bool) {
+    let mut current = None;
     for c in calls.iter().filter(|c| c.clear == clear) {
+        if current != Some(c.soft.is_some()) {
+            current = Some(c.soft.is_some());
+            p.set_pipeline(pipelines[c.soft.is_some() as usize]);
+        }
+        if let Some((bonds, offset)) = c.soft {
+            p.set_vertex_buffer(1, bonds.slice(..));
+            p.set_bind_group(3, softs, &[offset]);
+        }
         p.set_bind_group(1, objects, &[c.offset]);
         p.set_bind_group(2, c.texture, &[]);
         p.set_vertex_buffer(0, c.mesh.vertices.slice(..));
@@ -1198,7 +1319,7 @@ fn visible(mesh: &Mesh, view: &Mat4) -> Vec<usize> {
 /// Ajoute les morceaux visibles d'un modèle ; `texture` : image de chaque groupe.
 fn add<'a>(calls: &mut Vec<Call<'a>>, mesh: &'a Mesh, offset: u32, texture: impl Fn(u32) -> &'a wgpu::BindGroup, view: &Mat4) {
     for (t, first, count) in visible(mesh, view).into_iter().map(|k| mesh.groups[k]) {
-        calls.push(Call { mesh, range: first as u32..(first + count) as u32, texture: texture(t), offset, clear: t == CLEAR_PARTS });
+        calls.push(Call { mesh, range: first as u32..(first + count) as u32, texture: texture(t), offset, soft: None, clear: t == CLEAR_PARTS });
     }
 }
 
@@ -1217,7 +1338,7 @@ mod tests {
             }
             assert_eq!(parts.iter().map(|p| p.group).collect::<Vec<_>>(), [110, 111, 112, 113, 114]);
             let full = [0.0, crate::physics::REDLINE, SPECS[model].boost];
-            let car = |dials, wheel| CarView { points: [Vec3::ZERO; POINTS], steer: 0.0, spin: [0.0; 4], look: Look::default(), brake: false, lights: 0.0, wheel, dials };
+            let car = |dials, wheel| CarView { points: [Vec3::ZERO; POINTS], steer: 0.0, spin: [0.0; 4], look: Look::default(), brake: false, lights: 0.0, wheel, dials, soft: None };
             assert_eq!((parts[0].angle(&car(full, 1.2)), parts[4].angle(&car(full, 1.2))), (1.2, 0.0));
             for p in &parts[1..4] {
                 let k = (p.group - WHEEL - 1) as usize;
